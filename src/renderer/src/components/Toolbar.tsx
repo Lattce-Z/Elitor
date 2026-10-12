@@ -1,0 +1,183 @@
+import {
+  ChevronDown,
+  Code2,
+  Columns2,
+  Eye,
+  FileDown,
+  FileInput,
+  FileOutput,
+  FilePlus2,
+  FileText,
+  FolderOpen,
+  History,
+  PenLine,
+  Save,
+} from 'lucide-react';
+import { Button } from './ui/button';
+import { Tooltip } from './ui/tooltip';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from './ui/dropdown-menu';
+import { cn } from '../lib/ui';
+
+export type ViewMode = 'preview' | 'source' | 'wysiwyg' | 'split';
+
+export const VIEW_OPTIONS: { key: ViewMode; label: string; icon: React.ReactNode }[] = [
+  { key: 'wysiwyg', label: '所见即所得', icon: <PenLine size={14} /> },
+  { key: 'source', label: '源码', icon: <Code2 size={14} /> },
+  { key: 'split', label: '分栏', icon: <Columns2 size={14} /> },
+  { key: 'preview', label: '预览', icon: <Eye size={14} /> },
+];
+
+export interface RecentItem {
+  path: string;
+  name: string;
+}
+
+interface Props {
+  view: ViewMode;
+  onViewChange: (v: ViewMode) => void;
+  onNew: () => void;
+  onOpen: () => void;
+  onSave: () => void;
+  onSaveAs: () => void;
+  onImportWord: () => void;
+  onExportPdf: () => void;
+  onExportWord: () => void;
+  recent: RecentItem[];
+  onOpenRecent: (path: string) => void;
+  fileName: string;
+  modified: boolean;
+}
+
+export function Toolbar({
+  view,
+  onViewChange,
+  onNew,
+  onOpen,
+  onSave,
+  onSaveAs,
+  onImportWord,
+  onExportPdf,
+  onExportWord,
+  recent,
+  onOpenRecent,
+  fileName,
+  modified,
+}: Props) {
+  return (
+    <div className="app-toolbar flex h-12 items-center gap-2 border-b border-slate-200 bg-white px-3">
+      {/* 品牌 */}
+      <div className="flex items-center gap-2 pr-1">
+        <div className="flex h-7 w-7 items-center justify-center rounded-md bg-sky-600 text-sm font-black text-white">
+          E
+        </div>
+        <span className="text-sm font-semibold text-slate-900">Elitor</span>
+      </div>
+
+      <div className="mx-1 h-6 w-px bg-slate-200" />
+
+      {/* 文件操作 */}
+      <Tooltip label="新建文件 (Ctrl+N)">
+        <Button variant="ghost" size="icon" onClick={onNew} aria-label="新建">
+          <FilePlus2 size={17} />
+        </Button>
+      </Tooltip>
+
+      <Tooltip label="打开文件 (Ctrl+O)">
+        <Button variant="ghost" size="icon" onClick={onOpen} aria-label="打开">
+          <FolderOpen size={17} />
+        </Button>
+      </Tooltip>
+
+      <Tooltip label="保存 (Ctrl+S)">
+        <Button variant="ghost" size="icon" onClick={onSave} aria-label="保存">
+          <Save size={17} />
+        </Button>
+      </Tooltip>
+
+      <Tooltip label="另存为 (Ctrl+Shift+S)">
+        <Button variant="ghost" size="icon" onClick={onSaveAs} aria-label="另存为">
+          <FileDown size={17} />
+        </Button>
+      </Tooltip>
+
+      {/* 最近文件 */}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="icon" aria-label="最近文件">
+            <History size={17} />
+            <ChevronDown size={13} className="opacity-60" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <div className="px-2.5 py-1.5 text-xs font-medium text-slate-400">最近打开</div>
+          {recent.length === 0 && (
+            <div className="px-2.5 py-2 text-sm text-slate-400">暂无记录</div>
+          )}
+          {recent.map((item) => (
+            <DropdownMenuItem key={item.path} onSelect={() => onOpenRecent(item.path)}>
+              <FileText size={14} className="text-slate-400" />
+              <span className="truncate">{item.name}</span>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <div className="mx-1 h-6 w-px bg-slate-200" />
+
+      {/* 视图切换 */}
+      <div className="flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+        {VIEW_OPTIONS.map((opt) => (
+          <button
+            key={opt.key}
+            onClick={() => onViewChange(opt.key)}
+            className={cn(
+              'flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors',
+              view === opt.key
+                ? 'bg-white text-sky-700 shadow-sm'
+                : 'text-slate-500 hover:text-slate-800',
+            )}
+          >
+            {opt.icon}
+            {opt.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex-1" />
+
+      {/* 当前文件名 */}
+      <div className="hidden max-w-[260px] items-center gap-1.5 text-sm text-slate-600 md:flex">
+        {modified && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />}
+        <span className="truncate">{fileName}</span>
+      </div>
+
+      <div className="mx-1 h-6 w-px bg-slate-200" />
+
+      {/* 导入导出 */}
+      <Tooltip label="导入 Word 为 Markdown">
+        <Button variant="secondary" size="sm" onClick={onImportWord}>
+          <FileInput size={14} />
+          导入 Word
+        </Button>
+      </Tooltip>
+      <Tooltip label="导出 PDF (Ctrl+P)">
+        <Button variant="secondary" size="sm" onClick={onExportPdf}>
+          <FileOutput size={14} />
+          PDF
+        </Button>
+      </Tooltip>
+      <Tooltip label="导出 Word">
+        <Button variant="secondary" size="sm" onClick={onExportWord}>
+          <FileText size={14} />
+          Word
+        </Button>
+      </Tooltip>
+    </div>
+  );
+}

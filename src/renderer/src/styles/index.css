@@ -1,0 +1,132 @@
+@import "tailwindcss";
+@import "vditor/dist/index.css";
+
+/* ---------- 主题变量 ---------- */
+@theme {
+  --color-accent: #0284c7; /* sky-600，克制不花哨 */
+  --color-accent-soft: #e0f2fe;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f8fafc;
+  --color-border-soft: #e2e8f0;
+  --color-ink: #0f172a;
+  --color-ink-soft: #475569;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  font-family:
+    "Segoe UI",
+    "Microsoft YaHei",
+    system-ui,
+    -apple-system,
+    sans-serif;
+}
+
+/* ---------- 应用骨架 ---------- */
+.app-root {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--color-surface-muted);
+  color: var(--color-ink);
+}
+
+.app-toolbar {
+  flex: 0 0 auto;
+}
+
+.app-editor {
+  flex: 1 1 auto;
+  min-height: 0;
+  position: relative;
+}
+
+.app-statusbar {
+  flex: 0 0 auto;
+}
+
+/* ---------- 编辑器容器 ---------- */
+.editor-pane {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-surface);
+}
+
+/* Vditor 全高铺满 */
+.editor-pane .vditor {
+  border: none;
+  border-radius: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto !important;
+}
+.editor-pane .vditor--fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+}
+.editor-pane .vditor-toolbar {
+  border-bottom: 1px solid var(--color-border-soft);
+  background: var(--color-surface-muted);
+  padding: 4px 8px;
+}
+.editor-pane .vditor-content {
+  background: var(--color-surface);
+}
+.editor-pane .vditor-reset {
+  padding: 24px 32px 48px;
+}
+.editor-pane .vditor-reset img {
+  max-width: 100%;
+}
+
+/* 预览容器 */
+.preview-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  background: var(--color-surface);
+  padding: 24px 32px 48px;
+  line-height: 1.7;
+  font-size: 15px;
+}
+
+/* CodeMirror 源码模式 */
+.cm-editor {
+  height: 100%;
+  font-size: 14px;
+}
+.cm-editor .cm-scroller {
+  font-family: "Cascadia Code", "Consolas", "Microsoft YaHei", monospace;
+  line-height: 1.6;
+}
+
+/* ---------- 状态栏 ---------- */
+.statusbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+  color: var(--color-ink-soft);
+  background: var(--color-surface-muted);
+  border-top: 1px solid var(--color-border-soft);
+  user-select: none;
+}
+
+.statusbar-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: #f59e0b;
+  margin-right: 6px;
+  vertical-align: middle;
+}
