@@ -10,6 +10,7 @@ import {
   FileText,
   FolderOpen,
   History,
+  PanelLeft,
   PenLine,
   Save,
 } from 'lucide-react';
@@ -52,6 +53,10 @@ interface Props {
   onOpenRecent: (path: string) => void;
   fileName: string;
   modified: boolean;
+  outlineOpen: boolean;
+  /** 当前视图是否支持目录（仅所见即所得 / 预览） */
+  outlineAvailable: boolean;
+  onToggleOutline: () => void;
 }
 
 export function Toolbar({
@@ -68,6 +73,9 @@ export function Toolbar({
   onOpenRecent,
   fileName,
   modified,
+  outlineOpen,
+  outlineAvailable,
+  onToggleOutline,
 }: Props) {
   return (
     <div className="app-toolbar flex h-12 items-center gap-2 border-b border-slate-200 bg-white px-3">
@@ -148,6 +156,25 @@ export function Toolbar({
           </button>
         ))}
       </div>
+
+      <div className="mx-1 h-6 w-px bg-slate-200" />
+
+      {/* 目录开关：源码 / 分栏视图下不可用（置灰并说明原因，不做静默无响应） */}
+      <Tooltip
+        label={outlineAvailable ? '目录 (Ctrl+Shift+O)' : '目录仅在所见即所得 / 预览视图可用'}
+      >
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={onToggleOutline}
+          disabled={!outlineAvailable}
+          aria-label="目录"
+          aria-pressed={outlineAvailable && outlineOpen}
+          className={cn(outlineAvailable && outlineOpen && 'bg-sky-50 text-sky-700')}
+        >
+          <PanelLeft size={17} />
+        </Button>
+      </Tooltip>
 
       <div className="flex-1" />
 

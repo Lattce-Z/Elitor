@@ -7,7 +7,7 @@
 
 本地桌面 Markdown 编辑器（绿色免安装），Electron 应用。**软件名：Elitor；代码仓库目录名：Eiltor**（拼写不一致是既定事实，不要"纠正"；对外名称一律 Elitor，改文件/产物名时用 Elitor）。
 
-功能：四种视图（预览/源码/所见即所得/源码+预览同步滚动）、导出 PDF、导出 Word、导入 Word、表格/图片一键插入、现代化 UI、拖文件到 exe 图标打开、未保存守卫。原始需求见根目录 `reqiute.md`（未修改，勿动）。
+功能：四种视图（预览/源码/所见即所得/源码+预览同步滚动）、导出 PDF、导出 Word、导入 Word、表格/图片一键插入、目录（大纲）侧边栏（所见即所得/预览视图，可折叠、点击跳转、滚动反高亮）、现代化 UI、拖文件到 exe 图标打开、未保存守卫。原始需求见根目录 `reqiute.md`（未修改，勿动）。
 
 ## 2. 技术栈与关键事实
 
@@ -28,9 +28,10 @@ Eiltor/
 │  └─ renderer/
 │     ├─ index.html           # 渲染入口（CSP 已定稿，见 §5）
 │     └─ src/
-│        ├─ App.tsx           # 应用骨架：视图状态、文件生命周期、菜单命令分发（menu:command）
-│        ├─ components/       # Toolbar / StatusBar / VditorView / SourceView / PreviewView / ui/
+│        ├─ App.tsx           # 应用骨架：视图状态、文件生命周期、菜单命令分发（menu:command）、目录开关
+│        ├─ components/       # Toolbar / StatusBar / VditorView / SourceView / PreviewView / OutlinePanel / ui/
 │        ├─ lib/markdown.ts   # 渲染 HTML、Word 导入、图片路径重写（不再含 docx 导出）
+│        ├─ lib/outline.ts    # 目录：从渲染 DOM 生成大纲树 + 跳转 / 滚动定位
 │        ├─ lib/elitor.d.ts   # window.elitor 类型声明（改 preload 时必须同步）
 │        └─ styles/index.css  # Tailwind4 + Vditor 样式覆写
 ├─ forge.config.js            # 打包配置：asar、extraResource(vditor)、tmpdir:false、maker-zip
@@ -58,10 +59,18 @@ npm run make     # 打 zip（maker-zip）
 - **Vditor 本地化（离线可用）**：主进程注入 `--vditor-cdn=file://<base>`，dev 指向 `node_modules/vditor`，打包版指向 `resources/vditor`（forge `extraResource` 随包）；preload 从 `process.argv` 解析后暴露 `window.elitor.vditorCdn`；Vditor 配置 `cdn: window.elitor.vditorCdn`、`cache:{enable:false}`、`lang:'zh_CN'`。
 - **Word 导出必须在主进程**：docx/jszip 的 `nodebuffer` 类型依赖全局 `Buffer`，渲染进程无 Node 集成会抛 “nodebuffer is not supported” 且 UI 无反馈（踩过，用户报"导出没反应"）。渲染进程只传 `{markdown, suggestedName}`，主进程 `src/word-export.ts` 生成后弹保存对话框写文件。
 - **导出/导入命令必须有 try/catch + 状态栏提示**，禁止静默失败（用户明确抱怨过）。
-- **图片策略**：上传/粘贴一律转 base64 内嵌（单文件便携）；预览与 PDF 导出时把相对/Windows 绝对路径重写为 `file://`（`fixImages` + 按文档目录算 linkBase）。
+- **图片策略**：上传/粘贴一律转 base64 内嵌（单文件便携）；预览与 PDF 导出时把相对/Windows 绝对路径重写为 `file://`（`fixImages` + 按文档目录算 linkBase）。**wysiwyg 模式下**手写/链接填入的本地图片路径（相对或 Windows 绝对）由 `VditorView` 的 MutationObserver 经主进程 IPC `image:read`（白名单扩展名 + 20MB 上限校验）读成 base64 自动内嵌——`fixImages` 只改预览 DOM 不污染源码，而 wysiwyg 的 DOM2Md 会把 data URL 写回 Markdown，二者共同保证"本地路径图片最终也能显示且源文件可移植"。
+- **Vditor 4 upload.handler 铁律（已踩）**：`handler(files)` 返回**字符串会被当作错误信息直接 tip.show 显示**（整串 JSON 连同超长 base64 会以"乱码"形式浮在编辑器上方），且 handler 路径下 Vditor **不会插入任何内容**；正确写法是 handler 内 `vd.insertMD('![alt](url)')` 自行插入，成功返回 `null`、失败返回错误字符串。Vditor 的 d.ts 把 handler 返回类型声明为 `Promise<string> | Promise<null>`，实现返回 `Promise<string | null>` 时需 `as unknown as` 桥接（tsc 联合类型不认 Promise<string|null>）。
 - **绿色便携**：主进程在 `app.isPackaged` 时把 userData/crashDumps/logs 重定向到 exe 旁 `userData/`；卸载=删目录。单实例锁 + argv 解析（拖 .md/.txt 到图标或命令行传参打开）；窗口内拖放打开时要把 Vditor 编辑器区域内的拖放留给编辑器。
 - **未保存守卫**：渲染进程改文档 → `doc:modified` 上报 isDirty → 窗口 close 时 preventDefault + 确认对话框（保存/不保存/取消），与新建/打开/导入/退出联动。
 - **视图枚举**：`'preview'|'source'|'wysiwyg'|'split'`；编辑器用 `key={`${view}-${filePath??'untitled'}`}` 强制重挂载。
+- **目录（大纲）面板**（仅 `wysiwyg`/`preview`）：目录内容**来自渲染后的 DOM 里的 `h1…h6`，不解析 Markdown 源码**（`lib/outline.ts`），所以与正文天然一一对应、点击绝不错位。几个硬约束：
+  1. Vditor 的内容根是 `vd.vditor.wysiwyg?.element`（wysiwyg 的 `<pre class="vditor-reset">`，它同时就是滚动容器）；预览视图是 `.preview-pane`。两者都由 `VditorView` / `PreviewView` 经 `onContentRoot` 上抛给 `App`。
+  2. `onContentRoot` 传进子组件时必须走 ref 镜像，**不能进 `useEffect` 依赖数组**——App 每次按键都重渲染，进了依赖会每次输入 destroy + new Vditor。
+  3. 只缓存根元素，**绝不跨重建缓存标题元素**：Vditor 粘贴/撤销重做会整体替换 `innerHTML`，旧引用会变成游离节点。同理，结构签名未变而跳过 `setTree` 时，跳转目标必须从每次重建都刷新的 `elMapRef` 取，不能用渲染树里的 `el`。
+  4. `activeKey` 与滚动监听都留在 `OutlinePanel` 内部，**不要提到 `App`**，否则每帧滚动全应用重渲染。反高亮函数 `activeKeyFromScroll` 的「触底 → 高亮最后一项」**必须先判 `maxScroll > 4`**：内容不足一屏时 `scrollHeight - clientHeight` 为 0，少了这个前提就会把「没得滚」误判成「已滚到底」，短文档一打开就高亮最后一项（用户明明在顶部）。已踩，打包版冒烟时才暴露。
+  5. 面板 CSS 类名统一 `toc-` 前缀，**禁用 `outline-` 前缀**：`cn()` 里的 tailwind-merge 会把 `outline-item` 与 `outline-item--active` 视作同组 Tailwind `outline-*` 工具类并丢掉前者，样式静默失效（已踩）。
+  6. `.app-editor` 是横向 flex，`.app-editor-main` 既是 `.editor-pane{position:absolute}` 的定位上下文、又是 flex column 宿主——不要退回 `display:block`，否则 `.preview-pane` 会失去确定高度而无法滚动。
 - 最近文件 localStorage key：`elitor.recent`（上限 10）；文本扩展名白名单：md/markdown/mdown/mkd/txt/text。
 - 主进程 IPC 通道命名：`动词:对象` 小写，如 `doc:save`、`export:pdf`、`menu:command`。
 
@@ -75,7 +84,7 @@ npm run make     # 打 zip（maker-zip）
 6. **Bash 在 Windows 一律报错** → 只用 PowerShell；管道/`&&` 逐段判定，避免复杂重定向。
 7. **computer_use_tool 截图超时不可用** → 验证窗口用 Add-Type + EnumWindows 枚举标题；渲染错误看 `ELECTRON_ENABLE_LOGGING` 控制台输出。
 8. **CSP 收紧会立刻打断 Vditor**（先拦 connect-src 图标，再拦 script-src 内联脚本）→ 按 §5 的 CSP 原样保留。
-9. **electron-packager 目标目录占用** → 用户可能正开着旧版 exe；打包失败先查 `Get-Process -Name Elitor` 和 `out\Elitor-win32-x64` 占用，不要直接杀用户进程（有未保存内容风险），必要时提示用户关闭。
+9. **electron-packager 目标目录占用（EBUSY/EPERM）** → 三个已知占用源，按概率排序：① **VSCode 打开了 `out\Elitor-win32-x64\resources\app.asar`（或正在索引/预览该目录）会持有文件句柄**，报 `EBUSY: resource busy or locked, unlink '...\app.asar'`，关掉 VSCode 里那个标签页即可（已实测确认，排查时最容易被忽略——进程列表里看不到占用者）；② 用户正开着旧版 `Elitor.exe`；③ 杀软瞬时扫描。排查先查 `Get-Process -Name Elitor` 和 `out\Elitor-win32-x64` 占用，**不要直接杀用户进程**（有未保存内容风险），必要时提示用户关闭。注意：失败的本次打包**已经清空了目标目录其余内容**，旧产物会一并丢失。
 10. **App.tsx 欢迎文档模板串尾有杂散 ``` 行会触发 TS 语法错误** → 编辑该文件后必跑 `npm run lint`。
 
 ## 7. 验证方法（交付前必做）
@@ -97,3 +106,4 @@ npm run make     # 打 zip（maker-zip）
 - 应用未签名 → SmartScreen 提示属正常。
 - Word 导出是自写解析器，覆盖常用语法（标题/表格/代码块/引用/列表/行内样式），极端复杂文档建议用预览核对。
 - 字体渲染依赖系统字体。
+- 目录只在所见即所得 / 预览两个视图可用（源码、分栏下工具栏按钮置灰，菜单触发会提示）；目录来自渲染后的 DOM，编辑器初始化完成前会短暂显示空态。

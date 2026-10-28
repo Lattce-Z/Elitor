@@ -43,6 +43,19 @@ body,
   flex: 1 1 auto;
   min-height: 0;
   position: relative;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+}
+
+/* 编辑器主区：目录面板的兄弟节点；同时是 .editor-pane{position:absolute} 的定位上下文 */
+.app-editor-main {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .app-statusbar {
@@ -95,6 +108,137 @@ body,
   padding: 24px 32px 48px;
   line-height: 1.7;
   font-size: 15px;
+}
+
+/* ---------- 目录（大纲）面板 ---------- */
+.toc-panel {
+  flex: 0 0 auto;
+  width: 240px;
+  min-width: 160px;
+  max-width: 40%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--color-surface-muted);
+  border-right: 1px solid var(--color-border-soft);
+}
+
+.toc-panel__header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--color-border-soft);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-ink-soft);
+  user-select: none;
+}
+
+.toc-panel__title {
+  flex: 1 1 auto;
+}
+
+.toc-panel__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  color: var(--color-ink-soft);
+  cursor: pointer;
+  transition: background-color 0.12s;
+}
+.toc-panel__btn:hover:not(:disabled) {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+.toc-panel__btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* position:relative 是行内「自动滚入可视区」用 offsetTop 定位的前提 */
+.toc-panel__list {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 0 12px;
+}
+
+.toc-panel__empty {
+  padding: 16px 12px;
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--color-ink-soft);
+  opacity: 0.75;
+}
+
+.toc-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  margin: 0 6px;
+  padding-right: 6px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--color-ink-soft);
+}
+.toc-item:hover {
+  background: var(--color-accent-soft);
+}
+.toc-item--active {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+.toc-item--active .toc-item__label {
+  font-weight: 600;
+}
+
+.toc-item__caret {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  color: inherit;
+  opacity: 0.65;
+}
+.toc-item__caret:not(:empty):hover {
+  opacity: 1;
+}
+
+.toc-item__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: inherit;
+  cursor: pointer;
+}
+/* 层级越深字重越轻，一眼能看出结构 */
+.toc-item__label--h1 {
+  font-size: 13px;
+  font-weight: 600;
+}
+.toc-item__label--h2 {
+  font-size: 13px;
+}
+.toc-item__label--h3,
+.toc-item__label--h4,
+.toc-item__label--h5,
+.toc-item__label--h6 {
+  font-size: 12px;
+  opacity: 0.9;
 }
 
 /* CodeMirror 源码模式 */

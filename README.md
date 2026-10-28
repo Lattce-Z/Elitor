@@ -14,7 +14,8 @@
 | 导出 PDF | 本地渲染后打印为 A4 PDF |
 | 导出 Word | 将 Markdown 解析为 .docx（支持标题、表格、代码块、引用、列表、行内样式） |
 | 导入 Word | 读取 .docx/.docm/.dotx，经 mammoth + turndown 转为 Markdown |
-| 表格 / 图片一键插入 | 工具栏一键插入表格；图片支持直接粘贴、拖入、上传（转为 base64 内嵌，单文件便携） |
+| 表格 / 图片一键插入 | 工具栏一键插入表格；图片支持直接粘贴、拖入、上传（转为 base64 内嵌，单文件便携）；所见即所得视图里填入本地图片路径也会自动内嵌为 base64 |
+| 目录（大纲）侧边栏 | 左侧可收起目录，标题按层级缩进、可展开折叠；点击跳转，正文滚动时自动高亮当前章节。支持所见即所得 / 预览视图（`Ctrl+Shift+O` 或菜单「视图 → 显示 / 隐藏目录」） |
 | 现代化 UI | Tailwind CSS 4 + Radix UI 组件，深浅配色、工具栏、状态栏、最近文件 |
 | 拖文件打开 | 将 .md/.txt 文件拖到 exe 图标（或窗口）上即可打开；命令行传参打开 |
 | 未保存守卫 | 关闭 / 新建 / 打开 / 导入前自动提醒保存 |
@@ -41,15 +42,17 @@ Eiltor/
 │        ├─ main.tsx                 # React 挂载
 │        ├─ App.tsx                  # 应用骨架：视图状态、文件生命周期、菜单命令分发
 │        ├─ components/
-│        │  ├─ Toolbar.tsx           # 顶部工具栏（视图切换、插入、导入导出）
+│        │  ├─ Toolbar.tsx           # 顶部工具栏（视图切换、插入、导入导出、目录开关）
 │        │  ├─ StatusBar.tsx         # 状态栏（光标位置、字数、编码）
 │        │  ├─ VditorView.tsx        # Vditor 封装（WYSIWYG / 分栏）
 │        │  ├─ SourceView.tsx        # CodeMirror 6 源码视图
 │        │  ├─ PreviewView.tsx       # Vditor.preview 静态预览
+│        │  ├─ OutlinePanel.tsx      # 目录（大纲）侧边栏
 │        │  └─ ui/                   # Radix UI 基础组件（button/tooltip/dialog/dropdown-menu）
 │        ├─ lib/
 │        │  ├─ elitor.d.ts           # window.elitor 类型声明
 │        │  ├─ markdown.ts           # Markdown 渲染 / Word 导入（mammoth+turndown）/ 图片路径重写
+│        │  ├─ outline.ts            # 从渲染 DOM 生成目录树 + 跳转 / 滚动定位
 │        │  └─ ui.ts                 # 工具函数
 │        └─ styles/index.css         # Tailwind 4 @theme + Vditor 样式覆写
 ├─ forge.config.js                   # Electron Forge 打包配置（绿色便携、vditor 随包）
@@ -100,13 +103,25 @@ npm run make
 - **Vditor 本地化**：打包时通过 `forge.config.js` 的 `extraResource` 把 `node_modules/vditor`
   复制到 `resources/vditor`；主进程按 `app.isPackaged` 决定注入的 `--vditor-cdn=file://…` 路径。
 - **图片策略**：上传/粘贴图片一律转 base64 内嵌进 Markdown，保证单文件可迁移；
-  预览与 PDF 导出时把相对/绝对路径图片重写为 `file://` 才能显示。
+  所见即所得视图里手写或填入的本地图片路径（相对/绝对）也会被主进程 `image:read`
+  读成 base64 自动内嵌；预览与 PDF 导出时把尚未内嵌的相对/绝对路径图片重写为 `file://` 才能显示。
+- **Vditor 上传约定**：Vditor 4 的 `upload.handler` 返回字符串会被当作“错误信息”显示在提示条
+  且不会插入内容，返回 `null` 才是成功——插入动作必须由 handler 自己完成（用 `vd.insertMD` 插入
+  Markdown，不要返回 JSON 字符串，否则提示条会显示整串 JSON）。
 - **Word 导出必须在主进程**：docx/jszip 的 `nodebuffer` 类型依赖 Node 全局 `Buffer`，
   渲染进程（无 Node 集成）里调用会直接抛异常且无 UI 反馈。因此 docx 生成放在主进程
   `src/word-export.ts`，渲染进程只通过 IPC 传 Markdown 文本。
 - **绿色便携**：主进程将 `userData`、日志、崩溃转储重定向到 exe 旁 `userData/` 目录。
 - **打包稳定性**：`forge.config.js` 设 `tmpdir: false`，直接构建到 `out/`，避免 staging
   目录跨盘 rename 被系统/杀软瞬时锁定（EPERM）。
+- **目录（大纲）的实现取向**：目录内容**不解析 Markdown 源码**，而是直接扫描当前视图
+  已渲染出来的 `h1…h6`（`lib/outline.ts`）。这样目录项与正文标题天然一一对应，点击跳转
+  不会错位；代码块里的 `#`、引用块内的标题等边界也自动与渲染结果保持一致。代价是
+  目录依赖编辑器渲染完成，故用 `MutationObserver`（150ms 去抖）跟随 DOM 重建。
+  注意两点：① 只缓存内容根元素、每次重建重新收集标题，因为 Vditor 粘贴/撤销重做时会
+  整体替换 `innerHTML`；② 目录面板的 CSS 类名统一用 `toc-` 前缀，**不要用 `outline-`**——
+  `cn()` 里的 tailwind-merge 会把 `outline-item` / `outline-item--active` 当成同一组
+  Tailwind `outline-*` 工具类而丢掉前者，样式会静默失效。
 
 ## 五、验证与已知边界
 
@@ -114,6 +129,11 @@ npm run make
   `Elitor.exe` 独立运行正常（窗口标题、渲染进程、离线资源加载均确认）。
 - **Word 导出实测**：用真实文档（含中文、代码块、转义符）经真实 UI 链路触发导出，
   已确认主进程成功生成 docx 并弹出保存对话框。
+- **目录实测**：经 CDP 驱动真实运行中的应用逐项验证通过——树结构与层级缩进、展开折叠
+  （单项 / 全部）、点击跳转、滚动反高亮（顶 / 中 / 底）、面板自身随高亮自动滚动、
+  开合状态持久化、源码 / 分栏视图下不显示且工具栏按钮置灰、菜单与 `Ctrl+Shift+O`
+  （主进程触发菜单项）切换、代码块与引用块内标题不混入、重名标题各自跳转正确、
+  整体替换 DOM 后仍可跳转、无标题时的空态提示。
 - 已知边界：
   - 字体渲染依赖系统字体（代码高亮字体优先等宽字体栈）。
   - Word 导出基于自写的 Markdown→docx 解析器，覆盖常用语法；极端复杂文档建议用预览核对。

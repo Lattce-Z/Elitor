@@ -10,6 +10,9 @@ export interface ElitorBridge {
   saveFile(filePath: string | null, content: string): Promise<FileResult | null>;
   saveFileAs(content: string): Promise<FileResult | null>;
   readTextFile(filePath: string): Promise<string>;
+  readImageAsDataUrl(
+    filePath: string,
+  ): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }>;
   writeImage(payload: {
     dir: string;
     name: string;

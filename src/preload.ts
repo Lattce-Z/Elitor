@@ -13,6 +13,7 @@ const api = {
     ipcRenderer.invoke('file:save', filePath, content),
   saveFileAs: (content: string) => ipcRenderer.invoke('file:saveAs', content),
   readTextFile: (filePath: string) => ipcRenderer.invoke('file:readText', filePath),
+  readImageAsDataUrl: (filePath: string) => ipcRenderer.invoke('image:read', filePath),
   writeImage: (payload: { dir: string; name: string; data: Uint8Array }) =>
     ipcRenderer.invoke('file:writeImage', payload),
   exportPdf: (payload: { html: string; title: string }) =>

@@ -130,6 +130,63 @@ ipcMain.handle('file:readText', async (_e, filePath: string) => {
   return await fs.readFile(filePath, 'utf-8');
 });
 
+/* ------------------------------------------------------------------ */
+/* 按路径读取本地图片 -> data URL（wysiwyg 内嵌显示用）                   */
+/* 仅放行图片扩展名 + 存在性/大小校验，防异常路径与超长 base64           */
+/* ------------------------------------------------------------------ */
+const IMAGE_EXTENSIONS = new Set([
+  'png',
+  'jpg',
+  'jpeg',
+  'jfif',
+  'gif',
+  'webp',
+  'bmp',
+  'svg',
+  'ico',
+  'avif',
+]);
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024; // 20MB 上限，避免超长 base64 拖垮文档
+const IMAGE_MIME: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  jfif: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  svg: 'image/svg+xml',
+  ico: 'image/x-icon',
+  avif: 'image/avif',
+};
+
+ipcMain.handle(
+  'image:read',
+  async (
+    _e,
+    filePath: unknown,
+  ): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> => {
+    if (typeof filePath !== 'string' || !filePath.trim()) {
+      return { ok: false, error: '图片路径无效' };
+    }
+    const ext = path.extname(filePath).slice(1).toLowerCase();
+    if (!IMAGE_EXTENSIONS.has(ext)) {
+      return { ok: false, error: `不支持的图片格式：${ext ? '.' + ext : '未知'}` };
+    }
+    try {
+      const stat = await fs.stat(filePath);
+      if (!stat.isFile()) return { ok: false, error: '该路径不是文件' };
+      if (stat.size > MAX_IMAGE_BYTES) {
+        return { ok: false, error: '图片超过 20MB，请压缩后再插入' };
+      }
+      const buf = await fs.readFile(filePath);
+      return { ok: true, dataUrl: `data:${IMAGE_MIME[ext] ?? 'image/*'};base64,${buf.toString('base64')}` };
+    } catch (err) {
+      return { ok: false, error: `无法读取图片：${(err as Error).message}` };
+    }
+  },
+);
+
 /* 保存图片到文档目录的 assets 文件夹，返回相对引用路径 */
 ipcMain.handle('file:writeImage', async (_e, payload: { dir: string; name: string; data: Uint8Array }) => {
   const assetsDir = path.join(payload.dir, 'assets');
@@ -358,6 +415,12 @@ function buildMenu() {
         { label: '源码模式', click: () => send('view:source') },
         { label: '所见即所得', click: () => send('view:wysiwyg') },
         { label: '分栏（源码 + 预览）', click: () => send('view:split') },
+        { type: 'separator' },
+        {
+          label: '显示 / 隐藏目录',
+          accelerator: 'CmdOrCtrl+Shift+O',
+          click: () => send('view:toggle-outline'),
+        },
         { type: 'separator' },
         { role: 'togglefullscreen', label: '切换全屏' },
       ],

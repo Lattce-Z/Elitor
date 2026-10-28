@@ -4,12 +4,14 @@ import { StatusBar } from './components/StatusBar';
 import { VditorView } from './components/VditorView';
 import { SourceView } from './components/SourceView';
 import { PreviewView } from './components/PreviewView';
+import { OutlinePanel } from './components/OutlinePanel';
 import { Button } from './components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from './components/ui/dialog';
 import { TooltipProvider } from './components/ui/tooltip';
 import { renderMarkdownToHtml, wordBufferToMarkdown } from './lib/markdown';
 
 const RECENT_KEY = 'elitor.recent';
+const OUTLINE_KEY = 'elitor.outline.open';
 const TEXT_EXT = new Set(['md', 'markdown', 'mdown', 'mkd', 'txt', 'text']);
 
 const WELCOME_MD = `# 欢迎使用 Elitor
@@ -48,11 +50,20 @@ export default function App() {
   const [recent, setRecent] = useState<RecentItem[]>(() => loadRecent());
   const [unsavedOpen, setUnsavedOpen] = useState(false);
   const [tip, setTip] = useState<string | null>(null);
+  // 目录面板默认展开；关闭状态跨会话记住
+  const [outlineOpen, setOutlineOpen] = useState(
+    () => localStorage.getItem(OUTLINE_KEY) !== '0',
+  );
+  // 当前视图的内容根（同时是滚动容器），由 VditorView / PreviewView 上抛
+  const [contentRoot, setContentRoot] = useState<HTMLElement | null>(null);
 
   const contentRef = useRef(content);
   const fileRef = useRef(file);
   const pendingRef = useRef<Pending>(null);
   const tipTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 菜单命令的订阅只注册一次，闭包里读不到最新的 view，用 ref 镜像
+  const viewRef = useRef(view);
+  viewRef.current = view;
 
   const setContentBoth = useCallback((md: string) => {
     contentRef.current = md;
@@ -255,6 +266,14 @@ export default function App() {
         case 'view:source': setView('source'); break;
         case 'view:wysiwyg': setView('wysiwyg'); break;
         case 'view:split': setView('split'); break;
+        case 'view:toggle-outline':
+          // 目录只覆盖两个视图，其余视图下明确提示而不是静默无响应
+          if (viewRef.current !== 'wysiwyg' && viewRef.current !== 'preview') {
+            showTip('目录仅在所见即所得 / 预览视图可用');
+            break;
+          }
+          setOutlineOpen((o) => !o);
+          break;
         case 'quit': c.quit(); break;
       }
     });
@@ -294,9 +313,22 @@ export default function App() {
     document.title = `${modified ? '● ' : ''}${file.name} — Elitor`;
   }, [file.name, modified]);
 
+  // 目录面板开合状态持久化
+  useEffect(() => {
+    try {
+      localStorage.setItem(OUTLINE_KEY, outlineOpen ? '1' : '0');
+    } catch {
+      /* 存储不可用则忽略 */
+    }
+  }, [outlineOpen]);
+
   /* ---------------- 渲染 ---------------- */
   const baseDir = file.path ? window.elitor.path.dirname(file.path) : null;
   const editorKey = `${view}-${file.path ?? 'untitled'}`;
+  // 目录依赖「渲染出的标题 DOM」，只在 wysiwyg / preview 两个视图下成立
+  const outlineAvailable = view === 'wysiwyg' || view === 'preview';
+  // 不额外等 contentRoot：面板先占位，内容根就绪后自然填充，避免布局跳动
+  const showOutline = outlineOpen && outlineAvailable;
 
   return (
     <TooltipProvider>
@@ -315,46 +347,61 @@ export default function App() {
           onOpenRecent={(p) => void openPath(p)}
           fileName={file.name}
           modified={modified}
+          outlineOpen={outlineOpen}
+          outlineAvailable={outlineAvailable}
+          onToggleOutline={() => setOutlineOpen((o) => !o)}
         />
 
         <div className="app-editor">
-          {view === 'wysiwyg' && (
-            <VditorView
-              key={editorKey}
-              mode="wysiwyg"
-              value={content}
-              baseDir={baseDir}
-              onValueChange={(md) => {
-                setContentBoth(md);
-                setModified(true);
-              }}
-            />
+          {showOutline && (
+            <OutlinePanel root={contentRoot} onClose={() => setOutlineOpen(false)} />
           )}
-          {view === 'split' && (
-            <VditorView
-              key={editorKey}
-              mode="sv"
-              value={content}
-              baseDir={baseDir}
-              onValueChange={(md) => {
-                setContentBoth(md);
-                setModified(true);
-              }}
-            />
-          )}
-          {view === 'source' && (
-            <SourceView
-              key={editorKey}
-              value={content}
-              onValueChange={(md) => {
-                setContentBoth(md);
-                setModified(true);
-              }}
-            />
-          )}
-          {view === 'preview' && (
-            <PreviewView key={`preview-${file.path ?? 'untitled'}`} value={content} baseDir={baseDir} />
-          )}
+
+          <div className="app-editor-main">
+            {view === 'wysiwyg' && (
+              <VditorView
+                key={editorKey}
+                mode="wysiwyg"
+                value={content}
+                baseDir={baseDir}
+                onContentRoot={setContentRoot}
+                onValueChange={(md) => {
+                  setContentBoth(md);
+                  setModified(true);
+                }}
+              />
+            )}
+            {view === 'split' && (
+              <VditorView
+                key={editorKey}
+                mode="sv"
+                value={content}
+                baseDir={baseDir}
+                onValueChange={(md) => {
+                  setContentBoth(md);
+                  setModified(true);
+                }}
+              />
+            )}
+            {view === 'source' && (
+              <SourceView
+                key={editorKey}
+                value={content}
+                onValueChange={(md) => {
+                  setContentBoth(md);
+                  setModified(true);
+                }}
+              />
+            )}
+            {view === 'preview' && (
+              <PreviewView
+                key={`preview-${file.path ?? 'untitled'}`}
+                value={content}
+                baseDir={baseDir}
+                onContentRoot={setContentRoot}
+              />
+            )}
+          </div>
         </div>
 
         <StatusBar
