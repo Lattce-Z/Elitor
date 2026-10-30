@@ -18,7 +18,7 @@ const api = {
     ipcRenderer.invoke('file:writeImage', payload),
   exportPdf: (payload: { html: string; title: string }) =>
     ipcRenderer.invoke('export:pdf', payload),
-  exportWord: (payload: { markdown: string; suggestedName: string }) =>
+  exportWord: (payload: { markdown: string; suggestedName: string; baseDir?: string | null }) =>
     ipcRenderer.invoke('export:word', payload),
   importWord: () => ipcRenderer.invoke('import:word'),
 

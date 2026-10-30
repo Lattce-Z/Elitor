@@ -19,7 +19,11 @@ export interface ElitorBridge {
     data: Uint8Array;
   }): Promise<{ relPath: string }>;
   exportPdf(payload: { html: string; title: string }): Promise<string | null>;
-  exportWord(payload: { markdown: string; suggestedName: string }): Promise<string | null>;
+  exportWord(payload: {
+    markdown: string;
+    suggestedName: string;
+    baseDir?: string | null;
+  }): Promise<string | null>;
   importWord(): Promise<{ path: string; buffer: Uint8Array } | null>;
   getPathForFile(file: File): string;
   path: {

@@ -226,9 +226,13 @@ export default function App() {
     void (async () => {
       try {
         // docx 由主进程生成（渲染进程无 Node Buffer 环境）
+        const baseDir = fileRef.current.path
+          ? window.elitor.path.dirname(fileRef.current.path)
+          : null;
         const target = await window.elitor.exportWord({
           markdown: contentRef.current,
           suggestedName: fileRef.current.name,
+          baseDir,
         });
         showTip(target ? 'Word 已导出' : '已取消导出');
       } catch (err) {

@@ -1,11 +1,14 @@
 // 主进程：Markdown -> docx 生成（在主进程 Node 环境中运行，docx/jszip 可用 Buffer）
 // 样式目标：与 Vditor light 预览（.vditor-reset / .preview-pane）视觉对齐，
 // 颜色/字号/间距取自 vditor/dist/index.css 与应用内预览容器样式。
+import fs from 'fs/promises';
+import path from 'path';
 import {
   AlignmentType,
   BorderStyle,
   Document,
   HeadingLevel,
+  ImageRun,
   Packer,
   Paragraph,
   ShadingType,
@@ -53,10 +56,91 @@ interface InlineTok {
   strike?: boolean;
   code?: boolean;
   color?: string;
+  /** 图片（解码后的位图 + 像素尺寸），存在时忽略 text 之外字段 */
+  image?: { buf: Buffer; type: 'png' | 'jpg' | 'gif' | 'bmp'; width: number; height: number };
+}
+
+type ImgType = 'png' | 'jpg' | 'gif' | 'bmp';
+
+function detectImgType(buf: Buffer): ImgType | null {
+  if (buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'png';
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg';
+  if (buf.length >= 6 && buf.toString('ascii', 0, 3) === 'GIF') return 'gif';
+  if (buf.length >= 2 && buf[0] === 0x42 && buf[1] === 0x4d) return 'bmp';
+  return null;
+}
+
+// 解析位图真实像素尺寸（PNG/JPEG/GIF/BMP/WebP），供 docx ImageRun 使用
+function parseImageSize(buf: Buffer, type: ImgType): { width: number; height: number } | null {
+  if (type === 'png' && buf.length >= 24) {
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  }
+  if (type === 'gif' && buf.length >= 10) {
+    return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
+  }
+  if (type === 'bmp' && buf.length >= 26) {
+    return { width: buf.readInt32LE(18), height: Math.abs(buf.readInt32LE(22)) };
+  }
+  if (type === 'jpg' && buf.length >= 4) {
+    let off = 2;
+    while (off + 9 < buf.length) {
+      if (buf[off] !== 0xff) { off++; continue; }
+      const marker = buf[off + 1];
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x01) { off += 2; continue; }
+      const len = buf.readUInt16BE(off + 2);
+      const isSof =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf);
+      if (isSof && len >= 7) {
+        return { height: buf.readUInt16BE(off + 5), width: buf.readUInt16BE(off + 7) };
+      }
+      off += 2 + len;
+    }
+  }
+  return null;
+}
+
+// 解析图片引用为位图 Buffer：支持 data URL / http(s) / 本地路径（相对路径按文档目录 baseDir 解析）
+async function resolveImageBuf(url: string, baseDir: string | null): Promise<Buffer | null> {
+  if (url.startsWith('data:')) {
+    const dm = /^data:image\/[^;,]+;base64,(.*)$/s.exec(url);
+    if (!dm || !dm[1]) return null;
+    try {
+      return Buffer.from(dm[1], 'base64');
+    } catch {
+      return null;
+    }
+  }
+  if (/^https?:\/\//i.test(url)) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) return null;
+      const ab = await res.arrayBuffer();
+      return Buffer.from(ab);
+    } catch {
+      return null;
+    }
+  }
+  let abs: string | null = null;
+  if (/^[a-zA-Z]:[\\/]/.test(url)) {
+    abs = url; // Windows 绝对路径
+  } else if (baseDir) {
+    abs = path.resolve(baseDir, url.replace(/^[\\/]+/, ''));
+  }
+  if (!abs) return null;
+  try {
+    const stat = await fs.stat(abs);
+    if (!stat.isFile() || stat.size > 20 * 1024 * 1024) return null; // 防超大图
+    return await fs.readFile(abs);
+  } catch {
+    return null;
+  }
 }
 
 // 行内 Markdown 解析：粗体/斜体/删除线/行内代码/链接/图片
-function parseInline(text: string): InlineTok[] {
+async function parseInline(text: string, baseDir: string | null): Promise<InlineTok[]> {
   const toks: InlineTok[] = [];
   const re =
     /(\*\*\*.+?\*\*\*|\*\*.+?\*\*|~~.+?~~|`.+?`|\*[^*\n]+\*|!\[[^\]]*\]\([^)]*\)|\[[^\]]*\]\([^)]*\))/g;
@@ -68,7 +152,15 @@ function parseInline(text: string): InlineTok[] {
     last = m.index + tok.length;
     if (tok.startsWith('![')) {
       const alt = /^!\[([^\]]*)\]/.exec(tok)?.[1] || '图片';
-      toks.push({ text: alt, italic: true, color: '64748b' });
+      const url = /^!\[[^\]]*\]\(([^)]*)\)/.exec(tok)?.[1]?.trim() ?? '';
+      const buf = await resolveImageBuf(url, baseDir);
+      const type = buf ? detectImgType(buf) : null;
+      const size = buf && type ? parseImageSize(buf, type) : null;
+      if (buf && type && size) {
+        toks.push({ text: '', image: { buf, type, ...size } });
+      } else {
+        toks.push({ text: alt, italic: true, color: '64748b' }); // 无法解码时回退为文件名灰字
+      }
     } else if (tok.startsWith('[')) {
       const mm = /^\[([^\]]*)\]\(([^)]*)\)/.exec(tok);
       if (mm) toks.push({ text: `${mm[1]}（${mm[2]}）`, color: '0f766e' });
@@ -90,9 +182,25 @@ function parseInline(text: string): InlineTok[] {
 
 const FONT_BODY = { ascii: FONT_ASCII, eastAsia: FONT_EA, hAnsi: FONT_ASCII };
 
-// 行内 token → TextRun：正文/行内代码统一走预览字体与字号
-function inlineRuns(text: string, opts?: { color?: string; bold?: boolean }): TextRun[] {
-  return parseInline(text).map((t) => {
+// 行内 token → TextRun / ImageRun：正文/行内代码统一走预览字体与字号
+async function inlineRuns(
+  text: string,
+  baseDir: string | null,
+  opts?: { color?: string; bold?: boolean },
+): Promise<(TextRun | ImageRun)[]> {
+  const runs: (TextRun | ImageRun)[] = [];
+  for (const t of await parseInline(text, baseDir)) {
+    if (t.image) {
+      // 超宽图等比缩放到 Word 页面可用宽度（约 6 英寸 @96dpi = 480px）
+      let { width, height } = t.image;
+      const MAX_W = 480;
+      if (width > MAX_W) {
+        height = Math.max(1, Math.round((height * MAX_W) / width));
+        width = MAX_W;
+      }
+      runs.push(new ImageRun({ type: t.image.type, data: t.image.buf, transformation: { width, height } }));
+      continue;
+    }
     const run: {
       text: string;
       bold?: boolean;
@@ -110,8 +218,9 @@ function inlineRuns(text: string, opts?: { color?: string; bold?: boolean }): Te
       size: t.code ? CODE_SIZE : BODY_SIZE,
       font: t.code ? FONT_MONO : FONT_BODY,
     };
-    return new TextRun(run);
-  });
+    runs.push(new TextRun(run));
+  }
+  return runs;
 }
 
 const HEADING_MAP: Record<number, (typeof HeadingLevel)[keyof typeof HeadingLevel]> = {
@@ -142,17 +251,17 @@ function codeParagraph(codeLines: string[]): Paragraph {
 
 const TABLE_BORDER = { style: BorderStyle.SINGLE, size: 6, color: BORDER_TABLE };
 
-function buildTable(header: string[], rows: string[][]): Table {
+async function buildTable(header: string[], rows: string[][], baseDir: string | null): Promise<Table> {
   const cols = Math.max(1, header.length);
   const pad = (r: string[]) => {
     while (r.length < cols) r.push('');
     return r.slice(0, cols);
   };
-  const cell = (text: string, isHead: boolean, bg?: string) =>
+  const cell = async (text: string, isHead: boolean, bg?: string) =>
     new TableCell({
       shading: bg ? { type: ShadingType.CLEAR, fill: bg } : undefined,
       margins: { top: 90, bottom: 90, left: 195, right: 195 }, // 预览 td/th padding 6px 13px
-      children: [new Paragraph({ children: inlineRuns(text, { bold: isHead }) })],
+      children: [new Paragraph({ children: await inlineRuns(text, baseDir, { bold: isHead }) })],
     });
   return new Table({
     width: { size: 100, type: WidthType.PERCENTAGE },
@@ -165,24 +274,36 @@ function buildTable(header: string[], rows: string[][]): Table {
       insideVertical: TABLE_BORDER,
     },
     rows: [
-      new TableRow({ tableHeader: true, children: pad(header).map((c) => cell(c, true, THEAD_BG)) }),
+      new TableRow({
+        tableHeader: true,
+        children: await Promise.all(pad(header).map((c) => cell(c, true, THEAD_BG))),
+      }),
       // 预览斑马纹：奇数数据行 #fafbfc，偶数行白
-      ...rows.map((r, i) => new TableRow({ children: pad(r).map((c) => cell(c, false, i % 2 === 0 ? STRIPE_BG : undefined)) })),
+      ...(await Promise.all(
+        rows.map(
+          async (r, i) =>
+            new TableRow({
+              children: await Promise.all(
+                pad(r).map((c) => cell(c, false, i % 2 === 0 ? STRIPE_BG : undefined)),
+              ),
+            }),
+        ),
+      )),
     ],
   });
 }
 
-export async function mdToDocxBuffer(md: string): Promise<Uint8Array> {
+export async function mdToDocxBuffer(md: string, baseDir: string | null = null): Promise<Uint8Array> {
   const lines = md.split(/\r?\n/);
   const children: (Paragraph | Table)[] = [];
   let paraBuffer: string[] = [];
   let i = 0;
 
-  const flushPara = () => {
+  const flushPara = async () => {
     if (paraBuffer.length > 0) {
       children.push(
         new Paragraph({
-          children: inlineRuns(paraBuffer.join(' ')),
+          children: await inlineRuns(paraBuffer.join(' '), baseDir),
           spacing: { after: PARA_AFTER, line: BODY_LINE },
         }),
       );
@@ -195,7 +316,7 @@ export async function mdToDocxBuffer(md: string): Promise<Uint8Array> {
 
     // 代码围栏
     if (/^\s*```/.test(line)) {
-      flushPara();
+      await flushPara();
       const code: string[] = [];
       i++;
       while (i < lines.length && !/^\s*```/.test(lines[i])) {
@@ -210,14 +331,14 @@ export async function mdToDocxBuffer(md: string): Promise<Uint8Array> {
     // 标题
     const h = /^(#{1,6})\s+(.*)$/.exec(line);
     if (h) {
-      flushPara();
+      await flushPara();
       const level = h[1].length as 1 | 2 | 3 | 4 | 5 | 6;
       children.push(
         new Paragraph({
           heading: HEADING_MAP[level],
           spacing: { before: HEAD_BEFORE, after: HEAD_AFTER, line: HEAD_LINE },
           // 显式覆盖 Word 内置 Heading 主题样式（默认蓝色）：预览是黑色加粗
-          children: inlineRuns(h[2], { color: INK, bold: true }),
+          children: await inlineRuns(h[2], baseDir, { color: INK, bold: true }),
         }),
       );
       i++;
@@ -226,7 +347,7 @@ export async function mdToDocxBuffer(md: string): Promise<Uint8Array> {
 
     // 分隔线
     if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
-      flushPara();
+      await flushPara();
       children.push(
         new Paragraph({
           border: { bottom: { color: BORDER_HR, style: BorderStyle.SINGLE, size: 12 } },
@@ -240,7 +361,7 @@ export async function mdToDocxBuffer(md: string): Promise<Uint8Array> {
 
     // 表格
     if (line.trim().startsWith('|') && i + 1 < lines.length && /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[i + 1])) {
-      flushPara();
+      await flushPara();
       const splitRow = (s: string) =>
         s.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
       const header = splitRow(line);
@@ -250,19 +371,19 @@ export async function mdToDocxBuffer(md: string): Promise<Uint8Array> {
         rows.push(splitRow(lines[i]));
         i++;
       }
-      children.push(buildTable(header, rows));
+      children.push(await buildTable(header, rows, baseDir));
       continue;
     }
 
     // 引用
     const quote = /^\s*>\s?(.*)$/.exec(line);
     if (quote) {
-      flushPara();
+      await flushPara();
       children.push(
         new Paragraph({
           indent: { left: 240 },
           border: { left: { style: BorderStyle.SINGLE, size: 24, color: BORDER_QUOTE } },
-          children: inlineRuns(quote[1], { color: MUTED }),
+          children: await inlineRuns(quote[1], baseDir, { color: MUTED }),
           spacing: { after: PARA_AFTER },
         }),
       );
@@ -273,11 +394,11 @@ export async function mdToDocxBuffer(md: string): Promise<Uint8Array> {
     // 无序列表
     const ul = /^\s*[-*+]\s+(.*)$/.exec(line);
     if (ul) {
-      flushPara();
+      await flushPara();
       children.push(
         new Paragraph({
           numbering: { reference: 'bullet-list', level: 0 },
-          children: inlineRuns(ul[1]),
+          children: await inlineRuns(ul[1], baseDir),
           spacing: { after: LIST_AFTER },
         }),
       );
@@ -288,11 +409,11 @@ export async function mdToDocxBuffer(md: string): Promise<Uint8Array> {
     // 有序列表
     const ol = /^\s*\d+[.)]\s+(.*)$/.exec(line);
     if (ol) {
-      flushPara();
+      await flushPara();
       children.push(
         new Paragraph({
           numbering: { reference: 'ordered-list', level: 0 },
-          children: inlineRuns(ol[1]),
+          children: await inlineRuns(ol[1], baseDir),
           spacing: { after: LIST_AFTER },
         }),
       );
@@ -301,7 +422,7 @@ export async function mdToDocxBuffer(md: string): Promise<Uint8Array> {
     }
 
     if (!line.trim()) {
-      flushPara();
+      await flushPara();
       i++;
       continue;
     }
@@ -309,7 +430,7 @@ export async function mdToDocxBuffer(md: string): Promise<Uint8Array> {
     paraBuffer.push(line.trim());
     i++;
   }
-  flushPara();
+  await flushPara();
 
   const doc = new Document({
     numbering: {

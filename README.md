@@ -110,7 +110,12 @@ npm run make
   Markdown，不要返回 JSON 字符串，否则提示条会显示整串 JSON）。
 - **Word 导出必须在主进程**：docx/jszip 的 `nodebuffer` 类型依赖 Node 全局 `Buffer`，
   渲染进程（无 Node 集成）里调用会直接抛异常且无 UI 反馈。因此 docx 生成放在主进程
-  `src/word-export.ts`，渲染进程只通过 IPC 传 Markdown 文本。
+  `src/word-export.ts`，渲染进程只通过 IPC 传 Markdown 文本（含 `baseDir`）。导出图片时
+  `![alt](地址)` 的图片会真实嵌入 docx（支持 base64 / http(s) / 本地路径，自动识别
+  PNG/JPG/GIF/BMP 尺寸，超宽图等比缩到 480px）。
+- **PDF 导出样式依赖**：PDF 页面要加载 vditor 样式表（代码块背景、标题等）。打包版必须能从
+  `resources/vditor/dist/index.css` 读到（asar 内没有 node_modules）；导出前还会移除 Vditor
+  代码块的复制按钮容器，避免其隐藏 `<textarea>` 在样式缺失时以空白框出现在 PDF 里。
 - **绿色便携**：主进程将 `userData`、日志、崩溃转储重定向到 exe 旁 `userData/` 目录。
 - **打包稳定性**：`forge.config.js` 设 `tmpdir: false`，直接构建到 `out/`，避免 staging
   目录跨盘 rename 被系统/杀软瞬时锁定（EPERM）。

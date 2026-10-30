@@ -218,6 +218,8 @@ async function readVditorCss(): Promise<string> {
   const candidates = [
     path.join(app.getAppPath(), 'node_modules', 'vditor', 'dist', 'index.css'),
     path.join(process.cwd(), 'node_modules', 'vditor', 'dist', 'index.css'),
+    // 打包版：asar 内没有 node_modules，vditor 随包放在 resources/vditor
+    path.join(process.resourcesPath, 'vditor', 'dist', 'index.css'),
   ];
   for (const c of candidates) {
     try {
@@ -231,13 +233,15 @@ async function readVditorCss(): Promise<string> {
 
 ipcMain.handle('export:pdf', async (_e, payload: { html: string; title: string }) => {
   const css = await readVditorCss();
+  // 移除代码块的复制按钮容器（内含隐藏 textarea）：打印场景不需要，且若 CSS 缺失会显示成空白输入框
+  const cleanHtml = payload.html.replace(/<div class="vditor-copy"[^>]*>[\s\S]*?<\/div>/g, '');
   const doc = [
     '<!DOCTYPE html><html><head><meta charset="utf-8"><style>',
     css,
     '\n',
     PRINT_CSS,
     '</style></head><body class="pdf-body"><div class="vditor-reset pdf-content">',
-    payload.html,
+    cleanHtml,
     '</div></body></html>',
   ].join('');
 
@@ -276,11 +280,11 @@ ipcMain.handle('export:pdf', async (_e, payload: { html: string; title: string }
 /* ------------------------------------------------------------------ */
 ipcMain.handle(
   'export:word',
-  async (_e, payload: { markdown: string; suggestedName: string }) => {
+  async (_e, payload: { markdown: string; suggestedName: string; baseDir?: string | null }) => {
     const baseName =
       sanitizeFileName(payload.suggestedName.replace(/\.[^.]+$/, '')) || 'untitled';
     // docx 生成必须在主进程完成：渲染进程无 Node 全局（Buffer），docx/jszip 的 nodebuffer 类型不可用
-    const buffer = await mdToDocxBuffer(payload.markdown);
+    const buffer = await mdToDocxBuffer(payload.markdown, payload.baseDir ?? null);
     const target = await showSaveDialog(`${baseName}.docx`, [
       { name: 'Word 文档', extensions: ['docx'] },
     ]);
