@@ -1,7 +1,5 @@
 # Elitor —— 本地桌面 Markdown 编辑器（绿色便携版）
 
-> 软件名：**Elitor**（本代码仓库目录名为 `Eiltor`，仅作为代码路径；软件对外名称统一为 Elitor）
-
 ## 一、这是什么
 
 一个本地运行的桌面 Markdown 编辑器，基于 Electron + Vditor 构建，**绿色免安装**、**完全离线可用**（不依赖任何网络 CDN，所有编辑器资源随包携带）。
@@ -31,7 +29,7 @@
 ## 三、项目结构（开发者）
 
 ```
-Eiltor/
+Elitor/
 ├─ src/
 │  ├─ main.ts                        # 主进程：窗口、菜单、文件 IPC、PDF/Word 导出、绿色便携、单实例
 │  ├─ word-export.ts                 # 主进程：Markdown -> docx 生成（docx 依赖 Node Buffer，必须在主进程运行）
@@ -55,6 +53,8 @@ Eiltor/
 │        │  ├─ outline.ts            # 从渲染 DOM 生成目录树 + 跳转 / 滚动定位
 │        │  └─ ui.ts                 # 工具函数
 │        └─ styles/index.css         # Tailwind 4 @theme + Vditor 样式覆写
+├─ assets/                           # 应用图标（icon.png 源图 + icon.ico 打包用）
+├─ scripts/generate-icon.py          # 生成 assets/icon.png 与 icon.ico（Python + Pillow）
 ├─ forge.config.js                   # Electron Forge 打包配置（绿色便携、vditor 随包）
 ├─ vite.{main,preload,renderer}.config.ts  # Vite 构建配置（产物名由 Forge 插件接管）
 ├─ tsconfig.json
@@ -67,6 +67,9 @@ Eiltor/
 环境要求：Node.js ≥ 22（本项目在 Node 22.23.2 / npm 10.9.8 验证）。
 
 ```bash
+# 0) 重新生成应用图标（可选，需要 Python + Pillow；产物写入 assets/）
+python scripts/generate-icon.py
+
 # 1) 安装依赖（electron 二进制走 npmmirror 镜像）
 npm install
 
@@ -102,6 +105,11 @@ npm run make
   `build.lib`/`fileName`，否则会覆盖 Forge 插件的命名约定导致 preload 路径失效。
 - **Vditor 本地化**：打包时通过 `forge.config.js` 的 `extraResource` 把 `node_modules/vditor`
   复制到 `resources/vditor`；主进程按 `app.isPackaged` 决定注入的 `--vditor-cdn=file://…` 路径。
+- **应用图标**：`assets/icon.png`（2048×2048 源图）与 `assets/icon.ico`（多尺寸 16–256）
+  均由 `python scripts/generate-icon.py` 生成，**勿手改**。`forge.config.js` 的
+  `packagerConfig.icon` 指向 `.ico`（Windows 的 exe 图标只认 ICO）；主进程
+  `BrowserWindow.icon` 用 PNG——开发模式读项目 `assets/`，打包版读 `resources/assets/`
+  （`extraResource` 把整个 `assets/` 随包带出，asar 内没有 assets）。
 - **图片策略**：上传/粘贴图片一律转 base64 内嵌进 Markdown，保证单文件可迁移；
   所见即所得视图里手写或填入的本地图片路径（相对/绝对）也会被主进程 `image:read`
   读成 base64 自动内嵌；预览与 PDF 导出时把尚未内嵌的相对/绝对路径图片重写为 `file://` 才能显示。

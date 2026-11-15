@@ -45,6 +45,10 @@ type Pending = (() => void) | 'quit' | null;
 export default function App() {
   const [file, setFile] = useState<DocState>({ path: null, name: '未命名.md' });
   const [content, setContent] = useState<string>(WELCOME_MD);
+  // 文档身份：仅在新建/打开/导入时自增，用于强制重挂载编辑器。
+  // 不能用 file.path 当 key——首次保存未命名文档会把 path 从 null 改成真实路径，
+  // 那会连带重建 Vditor、丢失光标和撤销历史（编辑代码块时尤其明显）。
+  const [docId, setDocId] = useState(0);
   const [view, setView] = useState<ViewMode>('wysiwyg');
   const [modified, setModified] = useState(false);
   const [recent, setRecent] = useState<RecentItem[]>(() => loadRecent());
@@ -141,6 +145,7 @@ export default function App() {
   const openPath = useCallback(async (p: string) => {
     try {
       const text = await window.elitor.readTextFile(p);
+      setDocId((n) => n + 1);
       setContentBoth(text);
       setFileBoth({ path: p, name: window.elitor.path.basename(p) });
       setModified(false);
@@ -154,6 +159,7 @@ export default function App() {
 
   const newFile = useCallback(() => {
     guard(() => {
+      setDocId((n) => n + 1);
       setContentBoth(WELCOME_MD);
       setFileBoth({ path: null, name: '未命名.md' });
       setModified(false);
@@ -165,6 +171,7 @@ export default function App() {
     guard(async () => {
       const r = await window.elitor.openFile();
       if (!r) return;
+      setDocId((n) => n + 1);
       setContentBoth(r.content);
       setFileBoth({ path: r.path, name: r.name });
       setModified(false);
@@ -204,6 +211,7 @@ export default function App() {
       if (!r) return;
       const md = await wordBufferToMarkdown(r.buffer);
       const name = window.elitor.path.basename(r.path).replace(/\.docx$/i, '.md');
+      setDocId((n) => n + 1);
       setContentBoth(md);
       setFileBoth({ path: null, name });
       setModified(true);
@@ -328,7 +336,7 @@ export default function App() {
 
   /* ---------------- 渲染 ---------------- */
   const baseDir = file.path ? window.elitor.path.dirname(file.path) : null;
-  const editorKey = `${view}-${file.path ?? 'untitled'}`;
+  const editorKey = `${view}-${docId}`;
   // 目录依赖「渲染出的标题 DOM」，只在 wysiwyg / preview 两个视图下成立
   const outlineAvailable = view === 'wysiwyg' || view === 'preview';
   // 不额外等 contentRoot：面板先占位，内容根就绪后自然填充，避免布局跳动
@@ -399,7 +407,7 @@ export default function App() {
             )}
             {view === 'preview' && (
               <PreviewView
-                key={`preview-${file.path ?? 'untitled'}`}
+                key={`preview-${docId}`}
                 value={content}
                 baseDir={baseDir}
                 onContentRoot={setContentRoot}

@@ -329,12 +329,20 @@ function createWindow() {
     : path.join(app.getAppPath(), 'node_modules', 'vditor');
   const vditorCdn = 'file://' + encodeURI(vditorBase.replace(/\\/g, '/'));
 
+  // 窗口/任务栏图标：开发模式读项目的 assets/；打包版由 forge extraResource
+  // 复制到 resources/assets/（asar 内没有 assets，不能用 app.getAppPath()）。
+  // 注意这里用 PNG 而不是 ICO —— 窗口图标 Electron 支持 PNG，exe 图标才必须 ICO。
+  const windowIcon = app.isPackaged
+    ? path.join(process.resourcesPath, 'assets', 'icon.png')
+    : path.join(app.getAppPath(), 'assets', 'icon.png');
+
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 840,
     minWidth: 900,
     minHeight: 600,
     title: 'Elitor — Markdown 编辑器',
+    icon: windowIcon,
     backgroundColor: '#f8fafc',
     show: false,
     autoHideMenuBar: false,

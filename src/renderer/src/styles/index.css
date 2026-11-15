@@ -274,3 +274,18 @@ body,
   margin-right: 6px;
   vertical-align: middle;
 }
+
+/* ---------- 有序列表编号恢复 ----------
+   Tailwind 4 的 Preflight 会把 ol/ul 重置为 list-style:none，而 Vditor 的
+   reset 样式只恢复了 ul（disc/circle/square），没有恢复 ol，导致有序列表
+   渲染后只剩缩进、没有数字。这里只在编辑器内容根（.vditor-reset）内恢复，
+   不影响应用自身的工具栏/面板列表。 */
+.vditor-reset ol {
+  list-style-type: decimal;
+}
+.vditor-reset ol ol {
+  list-style-type: lower-alpha;
+}
+.vditor-reset ol ol ol {
+  list-style-type: lower-roman;
+}

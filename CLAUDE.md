@@ -5,13 +5,14 @@
 
 ## 1. 项目是什么
 
-本地桌面 Markdown 编辑器（绿色免安装），Electron 应用。**软件名：Elitor；代码仓库目录名：Eiltor**（拼写不一致是既定事实，不要"纠正"；对外名称一律 Elitor，改文件/产物名时用 Elitor）。
+本地桌面 Markdown 编辑器（绿色免安装），Electron 应用。**软件名与代码仓库目录名统一为 Elitor**（对外名称、文件/产物名一律 Elitor）。
 
 功能：四种视图（预览/源码/所见即所得/源码+预览同步滚动）、导出 PDF、导出 Word、导入 Word、表格/图片一键插入、目录（大纲）侧边栏（所见即所得/预览视图，可折叠、点击跳转、滚动反高亮）、现代化 UI、拖文件到 exe 图标打开、未保存守卫。原始需求见根目录 `reqiute.md`（未修改，勿动）。
 
 ## 2. 技术栈与关键事实
 
 - Electron Forge 8 + Vite 8（plugin-vite 三目标构建）+ React 19 + TypeScript + Tailwind 4（CSS-first @theme）+ Radix UI + lucide-react。
+- **Electron 版本底线 ≥ 44.7.2**：44.7.0/44.7.1 在 Windows 上存在“原生对话框（保存/打开）打开后鼠标指针消失”的 Chromium 回归，44.7.2 起修复（electron/electron#54878）。`package.json` 的 `electron` 已锁 `^44.7.2`，不要降级。
 - 编辑器：Vditor 4（wysiwyg / sv 分栏 / preview）+ CodeMirror 6（源码视图）。
 - Word 导出：docx 9（自写 Markdown→docx 行扫描解析）；Word 导入：mammoth + turndown。
 - **环境硬约束**：Windows 主机，**Bash 不可用，一切 shell 用 PowerShell**；Node v22 / npm 10；npm registry 已是 npmmirror。
@@ -20,7 +21,7 @@
 ## 3. 目录结构（开发者）
 
 ```
-Eiltor/
+Elitor/
 ├─ src/
 │  ├─ main.ts                 # 主进程：窗口、中文菜单、全部 IPC、PDF 导出、绿色便携、单实例、argv 拖文件打开
 │  ├─ word-export.ts          # 主进程：Markdown→docx（docx 依赖 Node Buffer，禁止放渲染进程）
@@ -34,7 +35,9 @@ Eiltor/
 │        ├─ lib/outline.ts    # 目录：从渲染 DOM 生成大纲树 + 跳转 / 滚动定位
 │        ├─ lib/elitor.d.ts   # window.elitor 类型声明（改 preload 时必须同步）
 │        └─ styles/index.css  # Tailwind4 + Vditor 样式覆写
-├─ forge.config.js            # 打包配置：asar、extraResource(vditor)、tmpdir:false、maker-zip
+├─ assets/                    # 应用图标：icon.png（2048 源图）+ icon.ico（打包用多尺寸）
+├─ scripts/generate-icon.py   # 生成上面两个图标（Python + Pillow）
+├─ forge.config.js            # 打包配置：asar、extraResource(vditor, assets)、icon、tmpdir:false、maker-zip
 ├─ vite.{main,preload,renderer}.config.ts  # 两个都是空 defineConfig（产物名交给 Forge 插件）
 ├─ tsconfig.json / .npmrc / .gitignore
 ├─ reqiute.md                 # 原始需求文档（勿改）
@@ -48,6 +51,7 @@ $env:ELECTRON_MIRROR='https://npmmirror.com/mirrors/electron/'
 npm install      # 装依赖（electron 二进制走镜像）
 npm start        # 开发模式（热更新）
 npm run lint     # tsc --noEmit 类型检查（改完代码必跑）
+python scripts/generate-icon.py   # 重新生成 assets/icon.png + icon.ico（需 Pillow）
 npm run package  # 打包绿色文件夹 → out/Elitor-win32-x64/
 npm run make     # 打 zip（maker-zip）
 ```
@@ -57,6 +61,7 @@ npm run make     # 打 zip（maker-zip）
 - **Forge 产物名约定（勿覆盖）**：主进程产物 `.vite/build/main.cjs`、preload `.vite/build/preload.cjs`、渲染页 `.vite/renderer/main_window/index.html`；`package.json` `"main": ".vite/build/main.cjs"`；主进程 `preload: path.join(__dirname,'preload.cjs')`。**禁止**在 vite.main/preload.config.ts 里自定义 `build.lib`/`fileName`——那会覆盖插件命名，导致 preload 路径失效、弹 "Error" 窗口（踩过）。
 - **CSP（index.html 已定稿，勿收紧）**：`default-src 'self'; script-src 'self' file: 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' file:; img-src 'self' data: file: blob: https:; connect-src 'self' ws: wss: file:; font-src 'self' data: file:; worker-src 'self' blob:`。Vditor 用 XHR 拉图标、注入内联脚本，`file:` 与 `unsafe-inline/eval` 缺一不可。`img-src` 的 `https:` 是为放行文档中的外链网络图片（http 不放行，防劫持）。
 - **Vditor 本地化（离线可用）**：主进程注入 `--vditor-cdn=file://<base>`，dev 指向 `node_modules/vditor`，打包版指向 `resources/vditor`（forge `extraResource` 随包）；preload 从 `process.argv` 解析后暴露 `window.elitor.vditorCdn`；Vditor 配置 `cdn: window.elitor.vditorCdn`、`cache:{enable:false}`、`lang:'zh_CN'`。
+- **应用图标（勿手改成品，改脚本再跑）**：`assets/icon.png`（2048 源图）+ `assets/icon.ico`（16/24/32/48/64/128/256）均由 `python scripts/generate-icon.py` 生成。`forge.config.js` 的 `packagerConfig.icon` **必须指向 `.ico`**——electron-packager 在 Windows 只认 ICO，给 PNG 会静默回退成 Electron 默认原子图标（这正是"打包后图标不对"的根因）。`BrowserWindow.icon` 用 PNG：开发模式 `app.getAppPath()/assets/icon.png`，打包版 `process.resourcesPath/assets/icon.png`；`extraResource` 把整个 `assets/` 目录带进 `resources/assets`（asar 内没有 assets，不能用 `app.getAppPath()`）。
 - **Word 导出必须在主进程**：docx/jszip 的 `nodebuffer` 类型依赖全局 `Buffer`，渲染进程无 Node 集成会抛 “nodebuffer is not supported” 且 UI 无反馈（踩过，用户报"导出没反应"）。渲染进程只传 `{markdown, suggestedName, baseDir}`，主进程 `src/word-export.ts` 生成后弹保存对话框写文件。**图片导出**：行内 `![alt](url)` 由 `parseInline` 异步解码（data URL / http(s) 下载 / 本地路径按 baseDir 解析），经 `detectImgType`+`parseImageSize` 识别 PNG/JPEG/GIF/BMP 与像素尺寸后输出 docx `ImageRun`（超宽图等比缩到 480px）；解码失败才回退为文件名灰字。所有 `inlineRuns` 调用点都是 async，新增图片分支时别退回同步。
 - **导出/导入命令必须有 try/catch + 状态栏提示**，禁止静默失败（用户明确抱怨过）。
 - **图片策略**：上传/粘贴一律转 base64 内嵌（单文件便携）；预览与 PDF 导出时把相对/Windows 绝对路径重写为 `file://`（`fixImages` + 按文档目录算 linkBase）。**wysiwyg 模式下**手写/链接填入的本地图片路径（相对或 Windows 绝对）由 `VditorView` 的 MutationObserver 经主进程 IPC `image:read`（白名单扩展名 + 20MB 上限校验）读成 base64 自动内嵌——`fixImages` 只改预览 DOM 不污染源码，而 wysiwyg 的 DOM2Md 会把 data URL 写回 Markdown，二者共同保证"本地路径图片最终也能显示且源文件可移植"。
@@ -64,7 +69,7 @@ npm run make     # 打 zip（maker-zip）
 - **PDF 导出两个坑（已踩）**：① `readVditorCss()` 必须含打包版候选 `process.resourcesPath/vditor/dist/index.css`——asar 里没有 node_modules，旧候选全 miss 时 CSS 为空，`.vditor-copy { display:none }` 不生效，Vditor 给代码块插的复制按钮容器（含 `<textarea>`）会以"空白输入框+缩放手柄"出现在 PDF 里；② `exportPdf` 拼 HTML 前用 `/ <div class="vditor-copy"[^>]*>[\s\S]*?<\/div> /g` 移除复制按钮，双保险。开发版靠 node_modules 候选正常，打包版必炸，冒烟必须测打包版。
 - **绿色便携**：主进程在 `app.isPackaged` 时把 userData/crashDumps/logs 重定向到 exe 旁 `userData/`；卸载=删目录。单实例锁 + argv 解析（拖 .md/.txt 到图标或命令行传参打开）；窗口内拖放打开时要把 Vditor 编辑器区域内的拖放留给编辑器。
 - **未保存守卫**：渲染进程改文档 → `doc:modified` 上报 isDirty → 窗口 close 时 preventDefault + 确认对话框（保存/不保存/取消），与新建/打开/导入/退出联动。
-- **视图枚举**：`'preview'|'source'|'wysiwyg'|'split'`；编辑器用 `key={`${view}-${filePath??'untitled'}`}` 强制重挂载。
+- **视图枚举**：`'preview'|'source'|'wysiwyg'|'split'`；编辑器用 `key={`${view}-${docId}`}` 强制重挂载。`docId` 只在新建/打开/导入时自增，**禁止改回 `file.path`**：首次保存未命名文档会把 path 从 null 改成真实路径，导致保存时重建 Vditor、光标和撤销历史丢失（编辑代码块时最明显）。
 - **目录（大纲）面板**（仅 `wysiwyg`/`preview`）：目录内容**来自渲染后的 DOM 里的 `h1…h6`，不解析 Markdown 源码**（`lib/outline.ts`），所以与正文天然一一对应、点击绝不错位。几个硬约束：
   1. Vditor 的内容根是 `vd.vditor.wysiwyg?.element`（wysiwyg 的 `<pre class="vditor-reset">`，它同时就是滚动容器）；预览视图是 `.preview-pane`。两者都由 `VditorView` / `PreviewView` 经 `onContentRoot` 上抛给 `App`。
   2. `onContentRoot` 传进子组件时必须走 ref 镜像，**不能进 `useEffect` 依赖数组**——App 每次按键都重渲染，进了依赖会每次输入 destroy + new Vditor。
@@ -72,6 +77,7 @@ npm run make     # 打 zip（maker-zip）
   4. `activeKey` 与滚动监听都留在 `OutlinePanel` 内部，**不要提到 `App`**，否则每帧滚动全应用重渲染。反高亮函数 `activeKeyFromScroll` 的「触底 → 高亮最后一项」**必须先判 `maxScroll > 4`**：内容不足一屏时 `scrollHeight - clientHeight` 为 0，少了这个前提就会把「没得滚」误判成「已滚到底」，短文档一打开就高亮最后一项（用户明明在顶部）。已踩，打包版冒烟时才暴露。
   5. 面板 CSS 类名统一 `toc-` 前缀，**禁用 `outline-` 前缀**：`cn()` 里的 tailwind-merge 会把 `outline-item` 与 `outline-item--active` 视作同组 Tailwind `outline-*` 工具类并丢掉前者，样式静默失效（已踩）。
   6. `.app-editor` 是横向 flex，`.app-editor-main` 既是 `.editor-pane{position:absolute}` 的定位上下文、又是 flex column 宿主——不要退回 `display:block`，否则 `.preview-pane` 会失去确定高度而无法滚动。
+- **Tailwind Preflight 与 Vditor 列表**：Tailwind 4 的 Preflight 把 `ol/ul` 重置为 `list-style:none`，Vditor 的 reset 只恢复了 `ul`，导致有序列表没有数字。`styles/index.css` 末尾已用 `.vditor-reset ol`（decimal / 嵌套 lower-alpha、lower-roman）恢复，**不要删除或改成全局 `ol` 规则**（会污染应用自身的列表）。`PreviewView` 根节点同时带 `preview-pane vditor-reset`，因此同一规则对预览视图生效。
 - 最近文件 localStorage key：`elitor.recent`（上限 10）；文本扩展名白名单：md/markdown/mdown/mkd/txt/text。
 - 主进程 IPC 通道命名：`动词:对象` 小写，如 `doc:save`、`export:pdf`、`menu:command`。
 
