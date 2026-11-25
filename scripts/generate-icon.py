@@ -13,10 +13,14 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ASSETS_DIR = PROJECT_ROOT / "assets"
 OUTPUT_PNG = ASSETS_DIR / "icon.png"
 OUTPUT_ICO = ASSETS_DIR / "icon.ico"
+OUTPUT_ICNS = ASSETS_DIR / "icon.icns"
 
 # Windows 的 exe 图标必须是 .ico；打包（electron-packager）只认这一种。
 # Pillow 的 ICO 输出上限为 256px，覆盖资源管理器/任务栏/Alt-Tab 各档尺寸。
 ICO_SIZES = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
+
+# macOS 的 .icns：Pillow 会自动按 ic07..ic14 生成这些尺寸的 PNG 条目
+ICNS_SIZES = (32, 64, 128, 256, 512, 1024)
 
 
 def find_font():
@@ -127,12 +131,20 @@ def make_icon():
     top = CENTER[1] - SIZE // 2
     final = final_big.crop((left, top, left + SIZE, top + SIZE))
 
-    # 保存：PNG 供窗口图标（BrowserWindow），ICO 供 exe 打包
+    # 保存：PNG 供窗口图标 / deb；ICO 供 Windows exe；ICNS 供 macOS dmg
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
     final.save(OUTPUT_PNG, "PNG")
     final.save(OUTPUT_ICO, format="ICO", sizes=ICO_SIZES)
+    if "ICNS" not in Image.SAVE:
+        raise SystemExit("当前 Pillow 不支持写 ICNS，请升级到 9.4+（12.3 已实测）")
+    final.save(
+        OUTPUT_ICNS,
+        format="ICNS",
+        append_images=[final.resize((s, s), Image.LANCZOS) for s in ICNS_SIZES],
+    )
     print(f"已生成图标：{OUTPUT_PNG}  ({final.size[0]}×{final.size[1]})")
     print(f"已生成图标：{OUTPUT_ICO}  ({', '.join(f'{w}×{h}' for w, h in ICO_SIZES)})")
+    print(f"已生成图标：{OUTPUT_ICNS}  ({', '.join(f'{s}×{s}' for s in ICNS_SIZES)})")
 
 
 if __name__ == "__main__":

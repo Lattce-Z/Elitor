@@ -1,0 +1,5 @@
+# 跨平台换行约定：脚本按目标平台固定，避免 Windows 检出后拿到 CRLF 的 .sh（Linux 上会报 $'\r'）
+* text=auto
+*.sh  text eol=lf
+*.ps1 text eol=crlf
+*.py  text eol=lf

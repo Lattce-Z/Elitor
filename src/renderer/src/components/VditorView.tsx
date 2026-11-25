@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import Vditor from 'vditor';
 import { fixImages, linkBaseFor } from '../lib/markdown';
+import { resolveLocalPath } from '../lib/paths';
 
 export type VditorMode = 'wysiwyg' | 'sv';
 
@@ -74,17 +75,11 @@ async function localImgToBase64(root: HTMLElement, baseDir: string | null): Prom
   const pending: Promise<void>[] = [];
   root.querySelectorAll('img').forEach((img) => {
     const src = img.getAttribute('src') || '';
-    if (!src || /^(https?:|data:|file:|blob:)/i.test(src)) return;
+    if (!src || /^(https?:|data:|blob:)/i.test(src)) return;
     if (img.dataset.elitorLocalImg === 'busy') return; // 防并发重复读取
     img.dataset.elitorLocalImg = 'busy';
-    let abs: string | null = null;
-    if (/^[a-zA-Z]:[\\/]/.test(src)) {
-      abs = src; // 用户写了 Windows 绝对路径
-    } else if (baseDir && (src.startsWith('/') || src.startsWith('\\'))) {
-      abs = baseDir + src.replace(/^[\\/]+/, '\\');
-    } else if (baseDir) {
-      abs = baseDir + '\\' + src;
-    }
+    // 手写的 file:// 也一并转换为 base64，保存后文档才可移植
+    const abs = resolveLocalPath(src, baseDir);
     if (!abs) {
       // 未保存文档（无 baseDir）时相对路径无从解析，保持原样
       delete img.dataset.elitorLocalImg;

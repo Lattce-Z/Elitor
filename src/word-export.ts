@@ -3,6 +3,7 @@
 // 颜色/字号/间距取自 vditor/dist/index.css 与应用内预览容器样式。
 import fs from 'fs/promises';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import {
   AlignmentType,
   BorderStyle,
@@ -124,10 +125,22 @@ async function resolveImageBuf(url: string, baseDir: string | null): Promise<Buf
     }
   }
   let abs: string | null = null;
-  if (/^[a-zA-Z]:[\\/]/.test(url)) {
-    abs = url; // Windows 绝对路径
+  if (/^file:/i.test(url)) {
+    try {
+      abs = fileURLToPath(url); // 手写的 file:// 图片
+    } catch {
+      return null;
+    }
+  } else if (/^[a-zA-Z]:[\\/]/.test(url) || /^[\\/]{2}/.test(url)) {
+    abs = url; // Windows 盘符 / UNC
+  } else if (process.platform !== 'win32' && url.startsWith('//')) {
+    return null; // POSIX 上的协议相对地址，不是本地文件
+  } else if (process.platform !== 'win32' && url.startsWith('/')) {
+    abs = url; // POSIX 绝对路径
   } else if (baseDir) {
-    abs = path.resolve(baseDir, url.replace(/^[\\/]+/, ''));
+    // Windows 写的相对路径（assets\a.png）在 POSIX 上也能解析
+    const rel = process.platform === 'win32' ? url : url.replace(/\\/g, '/');
+    abs = path.resolve(baseDir, rel.replace(/^[\\/]+/, ''));
   }
   if (!abs) return null;
   try {

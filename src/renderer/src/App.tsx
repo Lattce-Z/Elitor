@@ -9,6 +9,7 @@ import { Button } from './components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from './components/ui/dialog';
 import { TooltipProvider } from './components/ui/tooltip';
 import { renderMarkdownToHtml, wordBufferToMarkdown } from './lib/markdown';
+import { MOD } from './lib/platform';
 
 const RECENT_KEY = 'elitor.recent';
 const OUTLINE_KEY = 'elitor.outline.open';
@@ -16,31 +17,19 @@ const TEXT_EXT = new Set(['md', 'markdown', 'mdown', 'mkd', 'txt', 'text']);
 
 const WELCOME_MD = `# 欢迎使用 Elitor
 
-本地桌面 Markdown 编辑器（绿色版，无需安装）。
+- 四种视图：所见即所得、源码、分栏、预览
+- 导出 PDF / Word，导入 Word
+- 目录面板随滚动定位
+- 拖入 Markdown 文件或图片即可打开 / 插入
 
-## 四种编辑视图
-
-- **所见即所得**：直接编辑渲染效果
-- **源码**：纯 Markdown 源码，语法高亮
-- **分栏**：左侧源码 + 右侧实时预览，同步滚动
-- **预览**：只读渲染效果
-
-## 功能一览
-
-- 打开 / 保存 / 另存为（快捷键 Ctrl+O / Ctrl+S / Ctrl+Shift+S）
-- 导出 PDF（Ctrl+P）、导出 Word
-- 导入 Word 文档为 Markdown
-- 工具栏一键插入表格、图片（图片以 base64 内嵌，单文件即可携带）
-- 支持把 .md 文件拖到窗口或程序图标直接打开
-
-> 开始写吧。`;
+新建 ${MOD}+N　打开 ${MOD}+O　保存 ${MOD}+S`;
 
 interface DocState {
   path: string | null;
   name: string;
 }
 
-type Pending = (() => void) | 'quit' | null;
+type Pending = (() => void) | 'quit' | 'close' | null;
 
 export default function App() {
   const [file, setFile] = useState<DocState>({ path: null, name: '未命名.md' });
@@ -68,6 +57,9 @@ export default function App() {
   // 菜单命令的订阅只注册一次，闭包里读不到最新的 view，用 ref 镜像
   const viewRef = useRef(view);
   viewRef.current = view;
+  // 同理：主进程的关闭拦截回调只订阅一次，必须用 ref 读取最新 modified
+  const modifiedRef = useRef(modified);
+  modifiedRef.current = modified;
 
   const setContentBoth = useCallback((md: string) => {
     contentRef.current = md;
@@ -127,6 +119,8 @@ export default function App() {
     pendingRef.current = null;
     if (p === 'quit') {
       void window.elitor.quit();
+    } else if (p === 'close') {
+      void window.elitor.closeWindow();
     } else if (p) {
       p();
     }
@@ -156,6 +150,14 @@ export default function App() {
       showTip('无法打开该文件');
     }
   }, [pushRecent, removeRecent, setContentBoth, setFileBoth, showTip]);
+
+  // 外部来源（Finder「打开方式」、拖到程序图标、窗口内拖放）打开文件也要过未保存守卫，
+  // 否则会静默覆盖当前未保存内容
+  const openPathGuarded = useCallback((p: string) => {
+    guard(() => {
+      void openPath(p);
+    });
+  }, [guard, openPath]);
 
   const newFile = useCallback(() => {
     guard(() => {
@@ -260,8 +262,8 @@ export default function App() {
   }, [modified]);
 
   /* ---------------- 全局事件订阅 ---------------- */
-  const commandsRef = useRef({ newFile, open, openPath, save, saveAs, importWord, exportPdf, exportWord, quit });
-  commandsRef.current = { newFile, open, openPath, save, saveAs, importWord, exportPdf, exportWord, quit };
+  const commandsRef = useRef({ newFile, open, openPath, openPathGuarded, save, saveAs, importWord, exportPdf, exportWord, quit });
+  commandsRef.current = { newFile, open, openPath, openPathGuarded, save, saveAs, importWord, exportPdf, exportWord, quit };
 
   useEffect(() => {
     window.elitor.onMenuCommand((cmd) => {
@@ -289,11 +291,17 @@ export default function App() {
         case 'quit': c.quit(); break;
       }
     });
-    window.elitor.onFileOpened((p) => void commandsRef.current.openPath(p));
-    window.elitor.onConfirmClose(() => {
-      // 主进程拦截到关闭且文档有未保存更改
-      if (modified) setUnsavedOpen(true);
-      else void window.elitor.quit();
+    window.elitor.onFileOpened((p) => commandsRef.current.openPathGuarded(p));
+    window.elitor.onConfirmClose(({ reason }) => {
+      // 主进程拦截到关闭/退出且文档有未保存更改。
+      // 用 modifiedRef：这个订阅只注册一次，闭包里的 modified 会是初始值。
+      if (!modifiedRef.current) {
+        if (reason === 'quit') void window.elitor.quit();
+        else void window.elitor.closeWindow();
+        return;
+      }
+      pendingRef.current = reason === 'quit' ? 'quit' : 'close';
+      setUnsavedOpen(true);
     });
     // 拖文件到窗口打开
     const onDragOver = (e: DragEvent) => e.preventDefault();
@@ -305,7 +313,7 @@ export default function App() {
       if (!f) return;
       const p = window.elitor.getPathForFile(f);
       const ext = window.elitor.path.extname(p || '').slice(1).toLowerCase();
-      if (p && TEXT_EXT.has(ext)) void commandsRef.current.openPath(p);
+      if (p && TEXT_EXT.has(ext)) commandsRef.current.openPathGuarded(p);
     };
     window.addEventListener('dragover', onDragOver);
     window.addEventListener('drop', onDrop);

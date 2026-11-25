@@ -1,8 +1,16 @@
-# Elitor —— 本地桌面 Markdown 编辑器（绿色便携版）
+# Elitor —— 本地桌面 Markdown 编辑器（Windows / macOS / Linux）
 
 ## 一、这是什么
 
-一个本地运行的桌面 Markdown 编辑器，基于 Electron + Vditor 构建，**绿色免安装**、**完全离线可用**（不依赖任何网络 CDN，所有编辑器资源随包携带）。
+一个本地运行的桌面 Markdown 编辑器，基于 Electron + Vditor 构建，**完全离线可用**（不依赖任何网络 CDN，所有编辑器资源随包携带）。
+
+### 平台支持
+
+| 平台 | 交付物 | 安装方式 | 数据目录 |
+|---|---|---|---|
+| Windows x64 | 绿色 zip | 解压即用，无需安装 | exe 旁 `userData/`（便携） |
+| macOS arm64 | `.dmg` | 拖入「应用程序」 | `~/Library/Application Support/Elitor` |
+| Ubuntu / Debian x64 | `.deb` | `sudo apt install ./elitor_x.y.z_amd64.deb` | `~/.config/Elitor` |
 
 ### 功能清单
 
@@ -18,13 +26,43 @@
 | 拖文件打开 | 将 .md/.txt 文件拖到 exe 图标（或窗口）上即可打开；命令行传参打开 |
 | 未保存守卫 | 关闭 / 新建 / 打开 / 导入前自动提醒保存 |
 
-## 二、绿色版使用说明（最终用户）
+## 二、安装与使用（最终用户）
 
-1. 解压 `Elitor-绿色版-win32-x64.zip`，双击 `Elitor.exe` 即可运行，**无需安装**。
-2. 数据全部保存在 exe 旁边的 `userData` 文件夹内（文档历史、最近文件等）。
-3. 卸载 = 删除整个文件夹，**不留任何系统残留**（不写注册表、不装系统服务）。
-4. 想把某个 Markdown 文件用 Elitor 打开：直接把文件拖到 `Elitor.exe` 图标上，或拖进编辑器窗口。
-5. 首次运行若被 SmartScreen 提示，属正常现象（未签名程序），点“更多信息 → 仍要运行”即可。
+### Windows（绿色版）
+
+1. 解压 `Elitor-win32-x64.zip`，双击 `Elitor.exe` 即可运行，**无需安装**。
+2. 数据保存在 exe 旁边的 `userData` 文件夹内（请解压到**可写目录**，不要放在 `C:\Program Files`）。
+3. 卸载 = 删除整个文件夹，不留系统残留。
+4. 把 `.md` 文件拖到 `Elitor.exe` 图标或编辑器窗口即可打开。
+5. 首次运行若被 SmartScreen 提示，属正常现象（未签名程序），点「更多信息 → 仍要运行」。
+
+### macOS（Apple Silicon）
+
+1. 打开 `Elitor-macOS-arm64.dmg`，把 Elitor 拖入「应用程序」。
+2. 应用未签名，首次启动会被 Gatekeeper 拦截：
+   - macOS 14 及以前：在 Finder 里**右键 → 打开**；
+   - macOS 15 起：到「系统设置 → 隐私与安全性」，点「仍要打开」；
+   - 或直接在终端执行 `xattr -dr com.apple.quarantine /Applications/Elitor.app`。
+3. 若提示「已损坏」，同样是未签名 + 隔离属性导致，执行上面的 `xattr` 命令即可。
+4. 仅支持 Apple Silicon（M 系列）；Intel Mac 无法运行。
+
+### Ubuntu / Debian
+
+```bash
+sudo apt install ./elitor_1.0.0_amd64.deb   # 自动补齐依赖
+elitor                                       # 或从应用菜单启动
+sudo apt remove elitor                       # 卸载
+```
+
+- 双击 `.md` 文件可直接用 Elitor 打开（已注册 `text/markdown`）。
+- 如果启动报 Chromium sandbox 错误（Ubuntu 23.10+ 常见），Elitor 会自动回退到 `--no-sandbox` 并打印警告；
+  也可以手动修复（脚本会自动定位安装目录）：
+  ```bash
+  ELITOR_DIR="$(dirname "$(readlink -f "$(command -v elitor)")")"
+  sudo chown root:root "$ELITOR_DIR/chrome-sandbox"
+  sudo chmod 4755 "$ELITOR_DIR/chrome-sandbox"
+  ```
+- 导出 PDF 中文缺字时安装字体：`sudo apt install fonts-noto-cjk`。
 
 ## 三、项目结构（开发者）
 
@@ -50,12 +88,15 @@ Elitor/
 │        ├─ lib/
 │        │  ├─ elitor.d.ts           # window.elitor 类型声明
 │        │  ├─ markdown.ts           # Markdown 渲染 / Word 导入（mammoth+turndown）/ 图片路径重写
+│        │  ├─ paths.ts              # 跨平台路径解析（相对/绝对/file://，Windows 与 POSIX 分支）
+│        │  ├─ platform.ts           # 平台判定与快捷键文案（Ctrl / ⌘）
 │        │  ├─ outline.ts            # 从渲染 DOM 生成目录树 + 跳转 / 滚动定位
 │        │  └─ ui.ts                 # 工具函数
 │        └─ styles/index.css         # Tailwind 4 @theme + Vditor 样式覆写
-├─ assets/                           # 应用图标（icon.png 源图 + icon.ico 打包用）
-├─ scripts/generate-icon.py          # 生成 assets/icon.png 与 icon.ico（Python + Pillow）
-├─ forge.config.js                   # Electron Forge 打包配置（绿色便携、vditor 随包）
+├─ assets/                           # 应用图标（icon.png 源图 + icon.ico + icon.icns）
+├─ scripts/generate-icon.py          # 生成 icon.png / icon.ico / icon.icns（Python + Pillow ≥ 9.4）
+├─ scripts/build-{win.ps1,mac.sh,linux.sh}  # 各平台打包脚本
+├─ forge.config.js                   # Electron Forge 打包配置（win zip / mac dmg / linux deb）
 ├─ vite.{main,preload,renderer}.config.ts  # Vite 构建配置（产物名由 Forge 插件接管）
 ├─ tsconfig.json
 ├─ .npmrc                           # electron 二进制镜像（npmmirror）
@@ -64,10 +105,10 @@ Elitor/
 
 ## 四、开发 / 构建命令
 
-环境要求：Node.js ≥ 22（本项目在 Node 22.23.2 / npm 10.9.8 验证）。
+环境要求：Node.js ≥ 22.13（本项目在 Node 22.23.2 / npm 10.9.8 验证）；生成图标需要 Python + Pillow ≥ 9.4。
 
 ```bash
-# 0) 重新生成应用图标（可选，需要 Python + Pillow；产物写入 assets/）
+# 0) 重新生成应用图标（可选；产物 assets/icon.png + icon.ico + icon.icns）
 python scripts/generate-icon.py
 
 # 1) 安装依赖（electron 二进制走 npmmirror 镜像）
@@ -79,12 +120,21 @@ npm start
 # 3) 类型检查（tsc --noEmit）
 npm run lint
 
-# 4) 打包绿色文件夹（out/Elitor-win32-x64/）
-npm run package
-
-# 5) 打 zip 压缩包（out/make/zip/win32/x64/…）
-npm run make
+# 4) 打包（按平台在对应系统上执行）
+npm run make:win      # Windows -> out/make/zip/win32/x64/*.zip
+npm run make:mac      # macOS   -> out/make/*.dmg（仅 arm64）
+npm run make:linux    # Linux   -> out/make/deb/x64/*.deb
 ```
+
+跨平台交付脚本（会先 `npm ci` + 类型检查，再把产物复制到 `release/` 并输出校验值）：
+
+```bash
+powershell -ExecutionPolicy Bypass -File scripts\build-win.ps1   # Windows
+bash scripts/build-mac.sh                                        # macOS (Apple Silicon)
+bash scripts/build-linux.sh                                      # Linux (需 dpkg + fakeroot)
+```
+
+> **不能交叉打包**：`.dmg` 必须在 macOS 构建，`.deb` 必须在 Linux 构建并验证。
 
 > 若镜像下载失败，先确认 `.npmrc` 中的 `electron_mirror=https://npmmirror.com/mirrors/electron/` 存在；
 > 或在执行 `npm start / package / make` 前设置环境变量
@@ -105,11 +155,24 @@ npm run make
   `build.lib`/`fileName`，否则会覆盖 Forge 插件的命名约定导致 preload 路径失效。
 - **Vditor 本地化**：打包时通过 `forge.config.js` 的 `extraResource` 把 `node_modules/vditor`
   复制到 `resources/vditor`；主进程按 `app.isPackaged` 决定注入的 `--vditor-cdn=file://…` 路径。
-- **应用图标**：`assets/icon.png`（2048×2048 源图）与 `assets/icon.ico`（多尺寸 16–256）
+- **应用图标**：`assets/icon.png`（2048×2048 源图）、`icon.ico`（16–256）、`icon.icns`
   均由 `python scripts/generate-icon.py` 生成，**勿手改**。`forge.config.js` 的
-  `packagerConfig.icon` 指向 `.ico`（Windows 的 exe 图标只认 ICO）；主进程
-  `BrowserWindow.icon` 用 PNG——开发模式读项目 `assets/`，打包版读 `resources/assets/`
-  （`extraResource` 把整个 `assets/` 随包带出，asar 内没有 assets）。
+  `packagerConfig.icon` **故意不带扩展名**——electron-packager 会按平台选 `.ico`（win32）
+  或 `.icns`（darwin）。主进程 `BrowserWindow.icon` 用 PNG：开发模式读项目 `assets/`，
+  打包版读 `resources/assets/`（`extraResource` 把整个 `assets/` 随包带出，asar 内没有 assets）。
+- **跨平台路径**：渲染进程**禁止自己拼 `\` 或 `/`**。相对/绝对/`file://` 的解析统一走
+  `lib/paths.ts`，底层用 preload 暴露的 Node `path` 原语（`resolve`、`pathToFileURL`、
+  `fileURLToPath`）。主进程的 Word 导出用 `path.isAbsolute`/`fileURLToPath` 做同样处理。
+- **便携目录仅 Windows**：macOS 的 `process.execPath` 在 `.app` 包内（只读、会破坏签名），
+  Linux 装在 `/opt` 时普通用户无写权限，因此只在 `win32` 上把 `userData` 重定向到 exe 旁。
+- **macOS 文件打开**：Finder「打开方式」/拖到 Dock 通过 `app.on('open-file')` 到达，
+  **不走 argv**；该事件可能在 `ready` 之前触发，主进程会先缓存再在页面加载完成后补发。
+- **关闭 vs 退出**：主进程用 `before-quit` 标记退出意图，`confirm-close` 携带
+  `{ reason: 'quit' | 'close' }`；渲染进程分别调用 `quit()` / `closeWindow()`。
+  macOS 上 `Cmd+W` 只关窗，`Cmd+Q` 才退出。
+- **Linux 沙箱回退**：`chrome-sandbox` 非 root 且无 SUID、或系统限制非特权 user namespace 时，
+  主进程自动加 `--no-sandbox` 并打印警告。可用 `ELITOR_FORCE_SANDBOX=1` 强制开启、
+  `ELITOR_FORCE_NO_SANDBOX=1` 强制关闭。
 - **图片策略**：上传/粘贴图片一律转 base64 内嵌进 Markdown，保证单文件可迁移；
   所见即所得视图里手写或填入的本地图片路径（相对/绝对）也会被主进程 `image:read`
   读成 base64 自动内嵌；预览与 PDF 导出时把尚未内嵌的相对/绝对路径图片重写为 `file://` 才能显示。
@@ -124,7 +187,8 @@ npm run make
 - **PDF 导出样式依赖**：PDF 页面要加载 vditor 样式表（代码块背景、标题等）。打包版必须能从
   `resources/vditor/dist/index.css` 读到（asar 内没有 node_modules）；导出前还会移除 Vditor
   代码块的复制按钮容器，避免其隐藏 `<textarea>` 在样式缺失时以空白框出现在 PDF 里。
-- **绿色便携**：主进程将 `userData`、日志、崩溃转储重定向到 exe 旁 `userData/` 目录。
+- **绿色便携（Windows）**：主进程将 `userData`、日志、崩溃转储重定向到 exe 旁 `userData/` 目录；
+  macOS/Linux 使用系统标准目录。
 - **打包稳定性**：`forge.config.js` 设 `tmpdir: false`，直接构建到 `out/`，避免 staging
   目录跨盘 rename 被系统/杀软瞬时锁定（EPERM）。
 - **目录（大纲）的实现取向**：目录内容**不解析 Markdown 源码**，而是直接扫描当前视图
@@ -138,19 +202,23 @@ npm run make
 
 ## 五、验证与已知边界
 
-- 已在 Windows 11 x64、Node 22 环境验证：开发模式启动无控制台错误；打包版
-  `Elitor.exe` 独立运行正常（窗口标题、渲染进程、离线资源加载均确认）。
-- **Word 导出实测**：用真实文档（含中文、代码块、转义符）经真实 UI 链路触发导出，
-  已确认主进程成功生成 docx 并弹出保存对话框。
-- **目录实测**：经 CDP 驱动真实运行中的应用逐项验证通过——树结构与层级缩进、展开折叠
-  （单项 / 全部）、点击跳转、滚动反高亮（顶 / 中 / 底）、面板自身随高亮自动滚动、
-  开合状态持久化、源码 / 分栏视图下不显示且工具栏按钮置灰、菜单与 `Ctrl+Shift+O`
-  （主进程触发菜单项）切换、代码块与引用块内标题不混入、重名标题各自跳转正确、
-  整体替换 DOM 后仍可跳转、无标题时的空态提示。
+- **Windows 11 x64 / Node 22 已验证**：开发模式启动无控制台错误；窗口标题、渲染进程、
+  离线 Vditor 资源均正常。
+- **未保存守卫**：CDP 驱动验证——改内容后关窗会弹出「未保存的更改」，保存 / 不保存 / 取消
+  三条路径均正确；有改动时通过拖放或 Finder 打开新文件会先提示。
+- **跨平台路径**：CDP 验证 `path.toFileURL` 对含空格、`#`、`?` 的路径转义正确，
+  `fileURLToPath` 往返一致，`isAbsolute` 判断正确。
+- **Word 导出**：用真实文档（含中文、代码块、转义符）经真实 UI 链路触发，确认生成 docx 并弹出保存对话框。
+- **目录**：经 CDP 逐项验证（层级缩进、展开折叠、点击跳转、滚动反高亮、持久化、视图限制等）。
+- **macOS / Linux**：需在对应真机上完成安装包冒烟（应用菜单、`Cmd+Q`/`Cmd+W`、Finder 打开、
+  `.deb` 文件关联与卸载、沙箱回退），Windows 上无法交叉验证。
 - 已知边界：
-  - 字体渲染依赖系统字体（代码高亮字体优先等宽字体栈）。
-  - Word 导出基于自写的 Markdown→docx 解析器，覆盖常用语法；极端复杂文档建议用预览核对。
-  - 应用未签名，分发给他人时 SmartScreen 会提示。
+  - 应用未签名：Windows SmartScreen、macOS Gatekeeper 会提示；mac 提示「已损坏」时执行
+    `xattr -dr com.apple.quarantine /Applications/Elitor.app`。
+  - macOS 仅 arm64；Linux 绿色解压版可能需要修 `chrome-sandbox` 权限。
+  - 字体渲染依赖系统字体；Linux 导出中文 PDF 建议装 `fonts-noto-cjk`。
+  - Word 导出基于自写解析器，覆盖常用语法；极端复杂文档建议用预览核对。
+  - `.deb` 的维护者/主页目前是占位值，正式分发前请修改 `forge.config.js`。
 
 ## 六、License
 

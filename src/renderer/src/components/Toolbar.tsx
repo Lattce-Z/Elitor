@@ -24,6 +24,7 @@ import {
   DropdownMenuTrigger,
 } from './ui/dropdown-menu';
 import { cn } from '../lib/ui';
+import { MOD } from '../lib/platform';
 
 export type ViewMode = 'preview' | 'source' | 'wysiwyg' | 'split';
 
@@ -90,25 +91,25 @@ export function Toolbar({
       <div className="mx-1 h-6 w-px bg-slate-200" />
 
       {/* 文件操作 */}
-      <Tooltip label="新建文件 (Ctrl+N)">
+      <Tooltip label={`新建文件 (${MOD}+N)`}>
         <Button variant="ghost" size="icon" onClick={onNew} aria-label="新建">
           <FilePlus2 size={17} />
         </Button>
       </Tooltip>
 
-      <Tooltip label="打开文件 (Ctrl+O)">
+      <Tooltip label={`打开文件 (${MOD}+O)`}>
         <Button variant="ghost" size="icon" onClick={onOpen} aria-label="打开">
           <FolderOpen size={17} />
         </Button>
       </Tooltip>
 
-      <Tooltip label="保存 (Ctrl+S)">
+      <Tooltip label={`保存 (${MOD}+S)`}>
         <Button variant="ghost" size="icon" onClick={onSave} aria-label="保存">
           <Save size={17} />
         </Button>
       </Tooltip>
 
-      <Tooltip label="另存为 (Ctrl+Shift+S)">
+      <Tooltip label={`另存为 (${MOD}+Shift+S)`}>
         <Button variant="ghost" size="icon" onClick={onSaveAs} aria-label="另存为">
           <FileDown size={17} />
         </Button>
@@ -161,7 +162,7 @@ export function Toolbar({
 
       {/* 目录开关：源码 / 分栏视图下不可用（置灰并说明原因，不做静默无响应） */}
       <Tooltip
-        label={outlineAvailable ? '目录 (Ctrl+Shift+O)' : '目录仅在所见即所得 / 预览视图可用'}
+        label={outlineAvailable ? `目录 (${MOD}+Shift+O)` : '目录仅在所见即所得 / 预览视图可用'}
       >
         <Button
           variant="ghost"
@@ -193,7 +194,7 @@ export function Toolbar({
           导入 Word
         </Button>
       </Tooltip>
-      <Tooltip label="导出 PDF (Ctrl+P)">
+      <Tooltip label={`导出 PDF (${MOD}+P)`}>
         <Button variant="secondary" size="sm" onClick={onExportPdf}>
           <FileOutput size={14} />
           PDF

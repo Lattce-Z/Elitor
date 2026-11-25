@@ -6,9 +6,9 @@ module.exports = {
     name: 'Elitor',
     executableName: 'Elitor',
     appBundleId: 'com.elitor.app',
-    // exe 文件图标（electron-packager 在 Windows 只认 .ico）。
+    // 不要写扩展名：electron-packager 会按平台选 icon.ico（win32）/ icon.icns（darwin）。
     // 由 scripts/generate-icon.py 生成，勿手改。
-    icon: path.resolve(__dirname, 'assets', 'icon.ico'),
+    icon: path.resolve(__dirname, 'assets', 'icon'),
     // 直接构建到 out/Elitor-win32-x64，避免 staging 目录跨盘 rename 被系统/杀软瞬时锁定
     tmpdir: false,
     // Vditor 运行时（代码高亮/公式/图标）需从本地拉取资源，
@@ -22,12 +22,53 @@ module.exports = {
       ProductName: 'Elitor',
       CompanyName: 'Elitor',
     },
+    // 仅 macOS 生效：声明文档类型，Finder 的「打开方式」才能列出 Elitor
+    extendInfo: {
+      CFBundleDocumentTypes: [
+        {
+          CFBundleTypeName: 'Markdown Document',
+          CFBundleTypeRole: 'Editor',
+          LSHandlerRank: 'Alternate',
+          CFBundleTypeExtensions: ['md', 'markdown', 'mdown', 'mkd', 'txt', 'text'],
+          LSItemContentTypes: ['net.daringfireball.markdown', 'public.plain-text'],
+        },
+      ],
+      LSApplicationCategoryType: 'public.app-category.productivity',
+    },
   },
   rebuildConfig: {},
   makers: [
+    // Windows：绿色 zip
     {
       name: '@electron-forge/maker-zip',
       platforms: ['win32'],
+    },
+    // macOS：dmg 安装包（需在 macOS 上构建）
+    {
+      name: '@electron-forge/maker-dmg',
+      platforms: ['darwin'],
+      config: {
+        name: 'Elitor',
+        icon: path.resolve(__dirname, 'assets', 'icon.icns'),
+      },
+    },
+    // Ubuntu/Debian：deb 安装包（需在 Linux 上构建）
+    {
+      name: '@electron-forge/maker-deb',
+      platforms: ['linux'],
+      config: {
+        options: {
+          name: 'elitor',
+          productName: 'Elitor',
+          genericName: 'Markdown Editor',
+          categories: ['Office', 'TextEditor'],
+          mimeTypes: ['text/markdown'],
+          icon: path.resolve(__dirname, 'assets', 'icon.png'),
+          // TODO: 发布前替换为真实维护者与主页
+          maintainer: 'Elitor <elitor@example.com>',
+          homepage: 'https://github.com/',
+        },
+      },
     },
   ],
   plugins: [

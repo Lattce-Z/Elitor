@@ -2,37 +2,21 @@
 import Vditor from 'vditor';
 import * as mammoth from 'mammoth/mammoth.browser.js';
 import TurndownService from 'turndown';
+import { fileUrl, linkBaseFor, resolveLocalPath } from './paths';
+
+export { linkBaseFor };
 
 /* ------------------------------------------------------------------ */
 /* 预览 / 导出 HTML                                                     */
 /* ------------------------------------------------------------------ */
 
-function fileUrl(abs: string): string {
-  const norm = abs.replace(/\\/g, '/');
-  const segs = norm.split('/').filter((s, i) => !(i === 0 && s === ''));
-  const encoded = segs
-    .map((s, i) => (i === 0 && /^[A-Za-z]:$/.test(s) ? s : encodeURIComponent(s)))
-    .join('/');
-  return 'file:///' + encoded;
-}
-
-export function linkBaseFor(dir: string | null): string {
-  return dir ? fileUrl(dir) + '/' : '';
-}
-
-// 把相对/Windows 绝对图片路径修正为 file:// 绝对路径（仅用于只读预览表面）
+// 把相对 / 绝对图片路径修正为 file:// 绝对路径（仅用于只读预览表面）。
+// 路径语义统一交给 lib/paths.ts，避免在这里硬编码 Windows 分隔符。
 export function fixImages(root: HTMLElement, baseDir: string | null): void {
   root.querySelectorAll('img').forEach((img) => {
     const src = img.getAttribute('src') || '';
-    if (!src || /^(https?:|data:|file:|blob:)/i.test(src)) return;
-    let abs: string | null = null;
-    if (/^[a-zA-Z]:[\\/]/.test(src)) {
-      abs = src; // 用户写了 Windows 绝对路径
-    } else if (baseDir && (src.startsWith('/') || src.startsWith('\\'))) {
-      abs = baseDir + src.replace(/^[\\/]+/, '\\');
-    } else if (baseDir) {
-      abs = baseDir + '\\' + src;
-    }
+    if (!src) return;
+    const abs = resolveLocalPath(src, baseDir);
     if (abs) img.setAttribute('src', fileUrl(abs));
   });
 }

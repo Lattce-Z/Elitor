@@ -1,21 +1,34 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
 import path from 'path';
 import fs from 'fs/promises';
-import { statSync } from 'fs';
+import { readFileSync, statSync } from 'fs';
+import { pathToFileURL } from 'url';
 import { mdToDocxBuffer } from './word-export';
 
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
 declare const MAIN_WINDOW_VITE_NAME: string;
 
+const isMac = process.platform === 'darwin';
+
+// 必须在任何 getPath 之前设置，保证 mac/Linux 的 userData 目录名是 Elitor 而不是 elitor
+app.setName('Elitor');
+
 let mainWindow: BrowserWindow | null = null;
 let isDirty = false;
 let allowClose = false;
+// 区分「关闭窗口」和「退出应用」：before-quit 时置真，close 拦截后重置
+let quitRequested = false;
+// macOS Finder「打开方式」/拖 Dock 可能在窗口或 ready 之前到达，先缓存
+let pendingOpenPath: string | null = null;
 
 /* ------------------------------------------------------------------ */
 /* 绿色版：数据目录跟随 exe（免安装、不写注册表、数据全在程序目录内）     */
 /* ------------------------------------------------------------------ */
 function setupPortablePaths() {
-  if (!app.isPackaged) return; // 开发模式保持默认目录
+  // 绿色便携只针对 Windows。
+  // macOS 的 exe 在 .app 包内（只读/会破坏签名），Linux 装在 /opt 时也无写权限，
+  // 两者都使用系统默认目录：~/Library/Application Support/Elitor、~/.config/Elitor。
+  if (!app.isPackaged || process.platform !== 'win32') return;
   const exeDir = path.dirname(process.execPath);
   const dataDir = path.join(exeDir, 'userData');
   try {
@@ -28,6 +41,48 @@ function setupPortablePaths() {
 }
 
 setupPortablePaths();
+
+/* ------------------------------------------------------------------ */
+/* Linux 沙箱回退                                                       */
+/* Ubuntu 23.10+ 默认限制非特权 user namespace，解压/绿色方式运行的        */
+/* chrome-sandbox 又不是 root:root + SUID，直接启动会 abort。            */
+/* 检测到这种环境时自动加 --no-sandbox，并允许用环境变量强制覆盖。          */
+/* ------------------------------------------------------------------ */
+function applyLinuxSandboxFallback() {
+  if (process.platform !== 'linux') return;
+  if (process.env.ELITOR_FORCE_SANDBOX === '1') return;
+
+  const readProc = (p: string): string | null => {
+    try {
+      return readFileSync(p, 'utf8').trim();
+    } catch {
+      return null;
+    }
+  };
+
+  let sandboxUsable = false;
+  try {
+    const st = statSync(path.join(path.dirname(process.execPath), 'chrome-sandbox'));
+    sandboxUsable = st.uid === 0 && (st.mode & 0o4000) !== 0;
+  } catch {
+    /* 没有该文件（部分发行版走 user namespace） */
+  }
+
+  const usernsRestricted =
+    readProc('/proc/sys/kernel/apparmor_restrict_unprivileged_userns') === '1' ||
+    readProc('/proc/sys/kernel/unprivileged_userns_clone') === '0';
+  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+
+  if (
+    process.env.ELITOR_FORCE_NO_SANDBOX === '1' ||
+    (!sandboxUsable && (isRoot || usernsRestricted))
+  ) {
+    app.commandLine.appendSwitch('no-sandbox');
+    console.warn('[Elitor] Linux sandbox unavailable; starting with --no-sandbox.');
+  }
+}
+
+applyLinuxSandboxFallback();
 
 /* ------------------------------------------------------------------ */
 /* 从命令行参数中提取要打开的文件（拖文件到 exe 图标 / 命令行传参）      */
@@ -57,11 +112,45 @@ function extractFilePathFromArgv(argv: string[]): string | null {
   return null;
 }
 
-function openPathInWindow(filePath: string) {
-  if (!mainWindow) return;
+// 把打开请求送到渲染进程；窗口未建好或仍在加载时返回 false，调用方保留 pending
+function deliverOpenPath(filePath: string): boolean {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (mainWindow.webContents.isLoading()) return false;
   mainWindow.show();
   mainWindow.focus();
   mainWindow.webContents.send('file:opened', filePath);
+  return true;
+}
+
+function openPathInWindow(filePath: string) {
+  pendingOpenPath = filePath;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (app.isReady()) createWindow();
+    return;
+  }
+  if (deliverOpenPath(filePath)) pendingOpenPath = null;
+}
+
+function flushPendingOpenPath() {
+  if (pendingOpenPath && deliverOpenPath(pendingOpenPath)) pendingOpenPath = null;
+}
+
+// macOS 关掉所有窗口后应用仍在运行，菜单命令仍然可点：需要时先建一个窗口
+function ensureMainWindow(): BrowserWindow | null {
+  if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
+  if (!app.isReady()) return null;
+  createWindow();
+  return mainWindow;
+}
+
+function sendMenuCommand(cmd: string) {
+  const win = ensureMainWindow();
+  if (!win) return;
+  if (win.webContents.isLoading()) {
+    win.webContents.once('did-finish-load', () => win.webContents.send('menu:command', cmd));
+  } else {
+    win.webContents.send('menu:command', cmd);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -318,16 +407,27 @@ ipcMain.handle('app:quit', () => {
   app.quit();
 });
 
+// 只关闭当前窗口，不退出应用（macOS 的 Cmd+W）
+ipcMain.handle('app:closeWindow', () => {
+  allowClose = true;
+  mainWindow?.close();
+});
+
 /* ------------------------------------------------------------------ */
 /* 窗口                                                                */
 /* ------------------------------------------------------------------ */
 function createWindow() {
+  allowClose = false;
+  isDirty = false;
+  quitRequested = false;
+
   // Vditor 运行时（代码高亮/公式/图标）默认从 CDN 拉资源，桌面应用必须本地化：
   // 开发模式指向 node_modules/vditor；打包版指向随包的 resources/vditor
   const vditorBase = app.isPackaged
     ? path.join(process.resourcesPath, 'vditor')
     : path.join(app.getAppPath(), 'node_modules', 'vditor');
-  const vditorCdn = 'file://' + encodeURI(vditorBase.replace(/\\/g, '/'));
+  // 必须用 pathToFileURL：Windows 得到标准 file:///C:/...，且空格/#/? 会被正确转义
+  const vditorCdn = pathToFileURL(vditorBase).href;
 
   // 窗口/任务栏图标：开发模式读项目的 assets/；打包版由 forge extraResource
   // 复制到 resources/assets/（asar 内没有 assets，不能用 app.getAppPath()）。
@@ -359,13 +459,25 @@ function createWindow() {
 
   mainWindow.once('ready-to-show', () => mainWindow?.show());
 
-  // 未保存时拦截关闭，由渲染进程弹确认框
+  // 未保存时拦截关闭，由渲染进程弹确认框。
+  // reason 区分「关窗」与「退出」：macOS 上 Cmd+W 不能把应用一起退掉。
   mainWindow.on('close', (e) => {
     if (isDirty && !allowClose) {
       e.preventDefault();
-      mainWindow?.webContents.send('confirm-close');
+      const reason: 'quit' | 'close' = quitRequested ? 'quit' : 'close';
+      quitRequested = false; // 本次退出已被取消
+      mainWindow?.webContents.send('confirm-close', { reason });
     }
   });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+    allowClose = false;
+    isDirty = false;
+  });
+
+  // 页面就绪后补发启动参数 / Finder 打开的文件
+  mainWindow.webContents.once('did-finish-load', flushPendingOpenPath);
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     // 外部链接一律交给系统浏览器
@@ -386,11 +498,11 @@ function createWindow() {
 /* 应用菜单（中文，原生，支持快捷键）                                    */
 /* ------------------------------------------------------------------ */
 function buildMenu() {
-  const send = (cmd: string) => {
-    mainWindow?.webContents.send('menu:command', cmd);
-  };
+  const send = sendMenuCommand;
 
   const template: Electron.MenuItemConstructorOptions[] = [
+    // macOS 的应用菜单（About / Services / Hide / Quit，Cmd+Q 由此获得）
+    ...(isMac ? [{ role: 'appMenu' as const }] : []),
     {
       label: '文件',
       submenu: [
@@ -405,7 +517,9 @@ function buildMenu() {
         { label: '导出 PDF…', accelerator: 'CmdOrCtrl+P', click: () => send('export-pdf') },
         { label: '导出 Word…', click: () => send('export-word') },
         { type: 'separator' },
-        { label: '退出', accelerator: 'Alt+F4', click: () => send('quit') },
+        ...(isMac
+          ? [{ role: 'close' as const, label: '关闭窗口' }]
+          : [{ label: '退出', accelerator: 'Alt+F4', click: () => send('quit') }]),
       ],
     },
     {
@@ -437,17 +551,22 @@ function buildMenu() {
         { role: 'togglefullscreen', label: '切换全屏' },
       ],
     },
+    ...(isMac ? [{ role: 'windowMenu' as const, label: '窗口' }] : []),
     {
       label: '帮助',
       submenu: [
         {
           label: '关于 Elitor',
           click: () => {
+            if (isMac) {
+              app.showAboutPanel();
+              return;
+            }
             dialog.showMessageBox(mainWindow!, {
               type: 'info',
               title: '关于 Elitor',
               message: 'Elitor',
-              detail: `本地桌面 Markdown 编辑器（绿色版）\n版本 ${app.getVersion()}\nElectron ${process.versions.electron}`,
+              detail: `本地桌面 Markdown 编辑器\n版本 ${app.getVersion()}\nElectron ${process.versions.electron}`,
             });
           },
         },
@@ -466,30 +585,60 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
+  // macOS 的「打开方式」/拖到 Dock 不走 argv，而是这个事件；
+  // 它可能在 ready 之前触发，所以必须在此处（模块加载阶段）同步注册。
+  app.on('open-file', (event, filePath) => {
+    event.preventDefault();
+    if (!app.isReady()) {
+      pendingOpenPath = filePath;
+      return;
+    }
+    openPathInWindow(filePath);
+  });
+
+  // 区分「退出应用」与「关闭窗口」：退出会先触发 before-quit
+  app.on('before-quit', () => {
+    quitRequested = true;
+  });
+
   app.on('second-instance', (_e, argv) => {
     const filePath = extractFilePathFromArgv(argv);
     if (filePath) openPathInWindow(filePath);
-    else mainWindow?.show();
+    else {
+      const win = ensureMainWindow();
+      win?.show();
+      win?.focus();
+    }
   });
 
   app.on('window-all-closed', () => {
-    app.quit();
+    // macOS 惯例：关掉窗口后应用留在 Dock，靠 activate 重新开窗
+    if (!isMac) app.quit();
   });
 
   app.whenReady().then(() => {
-    buildMenu();
-    createWindow();
-
-    // 启动时拖到 exe 图标上的文件（argv 传参）
-    const startFilePath = extractFilePathFromArgv(process.argv);
-    if (startFilePath) {
-      mainWindow?.webContents.once('did-finish-load', () => {
-        openPathInWindow(startFilePath);
+    if (isMac) {
+      app.setAboutPanelOptions({
+        applicationName: 'Elitor',
+        applicationVersion: app.getVersion(),
+        version: `Electron ${process.versions.electron}`,
+        copyright: 'MIT License',
       });
     }
+    buildMenu();
+
+    // 启动时拖到程序图标上的文件（argv 传参）
+    const startFilePath = extractFilePathFromArgv(process.argv);
+    if (startFilePath) pendingOpenPath = startFilePath;
+
+    createWindow();
   });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    else {
+      mainWindow?.show();
+      mainWindow?.focus();
+    }
   });
 }
