@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
 import path from 'path';
 import fs from 'fs/promises';
 import { readFileSync, statSync } from 'fs';
-import { pathToFileURL } from 'url';
+import { pathToFileURL, fileURLToPath } from 'url';
 import { mdToDocxBuffer } from './word-export';
 
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
@@ -20,6 +20,8 @@ let allowClose = false;
 let quitRequested = false;
 // macOS Finder「打开方式」/拖 Dock 可能在窗口或 ready 之前到达，先缓存
 let pendingOpenPath: string | null = null;
+// Linux 打包版沙箱不可用时，需要在 ready 后带 --no-sandbox 自我重启
+let relaunchWithNoSandbox = false;
 
 /* ------------------------------------------------------------------ */
 /* 绿色版：数据目录跟随 exe（免安装、不写注册表、数据全在程序目录内）     */
@@ -51,6 +53,8 @@ setupPortablePaths();
 function applyLinuxSandboxFallback() {
   if (process.platform !== 'linux') return;
   if (process.env.ELITOR_FORCE_SANDBOX === '1') return;
+  // 已由启动器/开发脚本传入 --no-sandbox，无需再处理
+  if (process.argv.includes('--no-sandbox')) return;
 
   const readProc = (p: string): string | null => {
     try {
@@ -77,8 +81,21 @@ function applyLinuxSandboxFallback() {
     process.env.ELITOR_FORCE_NO_SANDBOX === '1' ||
     (!sandboxUsable && (isRoot || usernsRestricted))
   ) {
+    if (app.isPackaged) {
+      // 不能在这里 appendSwitch：Linux 上晚追加的 --no-sandbox 会让之后新建的
+      // renderer（PDF 导出的隐藏窗口）在初始化共享内存时崩溃。改为带参数重启，
+      // 让 Chromium 从启动开始就处于 no-sandbox 状态。
+      relaunchWithNoSandbox = true;
+      console.warn('[Elitor] Linux sandbox unavailable; restarting with --no-sandbox.');
+      return;
+    }
+    // 开发模式无法安全自我重启（会连同 Forge 的 Vite 进程一起退出）。
+    // 该回退只保证主窗口可用；PDF 导出需要 npm run start:linux 传入启动参数。
     app.commandLine.appendSwitch('no-sandbox');
-    console.warn('[Elitor] Linux sandbox unavailable; starting with --no-sandbox.');
+    console.warn(
+      '[Elitor] Linux sandbox unavailable; starting with --no-sandbox. ' +
+        'Use "npm run start:linux" in development to keep PDF export working.',
+    );
   }
 }
 
@@ -99,12 +116,22 @@ const TEXT_EXTENSIONS = new Set([
 function extractFilePathFromArgv(argv: string[]): string | null {
   for (const arg of argv) {
     if (!arg || arg.startsWith('-')) continue;
-    if (path.resolve(arg) === path.resolve(process.execPath)) continue;
+    // Linux 桌面文件的 Exec 使用 %U，文件管理器会传 file:///... 而不是裸路径；
+    // 先还原成宿主平台路径，Windows 的普通路径参数保持不变。
+    let candidate = arg;
+    if (/^file:/i.test(candidate)) {
+      try {
+        candidate = fileURLToPath(candidate);
+      } catch {
+        continue;
+      }
+    }
+    if (path.resolve(candidate) === path.resolve(process.execPath)) continue;
     try {
-      const stat = statSync(arg);
+      const stat = statSync(candidate);
       if (!stat.isFile()) continue;
-      const ext = path.extname(arg).slice(1).toLowerCase();
-      if (TEXT_EXTENSIONS.has(ext)) return arg;
+      const ext = path.extname(candidate).slice(1).toLowerCase();
+      if (TEXT_EXTENSIONS.has(ext)) return candidate;
     } catch {
       /* 路径不存在则跳过 */
     }
@@ -128,12 +155,22 @@ function openPathInWindow(filePath: string) {
     if (app.isReady()) createWindow();
     return;
   }
-  if (deliverOpenPath(filePath)) pendingOpenPath = null;
+  if (deliverOpenPath(filePath)) {
+    pendingOpenPath = null;
+  } else {
+    // 页面仍在加载：等本次导航完成后再投递
+    mainWindow.webContents.once('did-finish-load', flushPendingOpenPath);
+  }
 }
 
 function flushPendingOpenPath() {
   if (pendingOpenPath && deliverOpenPath(pendingOpenPath)) pendingOpenPath = null;
 }
+
+// React 注册好 file:opened 订阅后主动报到，再投递启动参数/macOS 打开请求。
+// 不能在 createWindow 里只靠 did-finish-load：它可能早于 React 挂载，
+// 导致文件打开事件被 preload 之前的空白页吞掉（Linux 打包版已实测）。
+ipcMain.on('renderer:ready', flushPendingOpenPath);
 
 // macOS 关掉所有窗口后应用仍在运行，菜单命令仍然可点：需要时先建一个窗口
 function ensureMainWindow(): BrowserWindow | null {
@@ -476,9 +513,6 @@ function createWindow() {
     isDirty = false;
   });
 
-  // 页面就绪后补发启动参数 / Finder 打开的文件
-  mainWindow.webContents.once('did-finish-load', flushPendingOpenPath);
-
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     // 外部链接一律交给系统浏览器
     if (url.startsWith('http://') || url.startsWith('https://')) {
@@ -617,6 +651,12 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
+    if (relaunchWithNoSandbox) {
+      // 保留原命令行（启动文件、调试端口等），追加 --no-sandbox 后重启
+      app.relaunch({ args: process.argv.slice(1).concat('--no-sandbox') });
+      app.exit(0);
+      return;
+    }
     if (isMac) {
       app.setAboutPanelOptions({
         applicationName: 'Elitor',

@@ -60,13 +60,17 @@ module.exports = {
         options: {
           name: 'elitor',
           productName: 'Elitor',
+          // Linux 可执行文件名来自 packagerConfig.executableName（Elitor，大小写敏感）；
+          // electron-installer-debian 默认按 package.json name 找小写 elitor，必须显式指定。
+          bin: 'Elitor',
           genericName: 'Markdown Editor',
+          section: 'editors',
           categories: ['Office', 'TextEditor'],
-          mimeTypes: ['text/markdown'],
+          // 选项名是单数 mimeType（electron-installer-debian 4.x）
+          mimeType: ['text/markdown'],
           icon: path.resolve(__dirname, 'assets', 'icon.png'),
-          // TODO: 发布前替换为真实维护者与主页
-          maintainer: 'Elitor <elitor@example.com>',
-          homepage: 'https://github.com/',
+          maintainer: 'Lattce-Z <Lattce-Z@users.noreply.github.com>',
+          homepage: 'https://github.com/Lattce-Z/Elitor',
         },
       },
     },

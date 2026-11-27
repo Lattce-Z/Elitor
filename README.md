@@ -54,15 +54,16 @@ elitor                                       # 或从应用菜单启动
 sudo apt remove elitor                       # 卸载
 ```
 
-- 双击 `.md` 文件可直接用 Elitor 打开（已注册 `text/markdown`）。
-- 如果启动报 Chromium sandbox 错误（Ubuntu 23.10+ 常见），Elitor 会自动回退到 `--no-sandbox` 并打印警告；
+- 双击 `.md` 文件可直接用 Elitor 打开（`.desktop` 已注册 `text/markdown`，也能接收 `%U` 传入的 `file://` 路径）。
+- `.deb` 由 electron-installer-debian 打包，`chrome-sandbox` 为 root:root + SUID，默认启用 Chromium 沙箱。
+- 绿色解压版若 `chrome-sandbox` 权限不足，打包程序会在启动时自动带 `--no-sandbox` 重启一次并打印警告；
   也可以手动修复（脚本会自动定位安装目录）：
   ```bash
   ELITOR_DIR="$(dirname "$(readlink -f "$(command -v elitor)")")"
   sudo chown root:root "$ELITOR_DIR/chrome-sandbox"
   sudo chmod 4755 "$ELITOR_DIR/chrome-sandbox"
   ```
-- 导出 PDF 中文缺字时安装字体：`sudo apt install fonts-noto-cjk`。
+- 导出 PDF 中文缺字时安装字体：`sudo apt install fonts-noto-cjk`（本机已装）。
 
 ## 三、项目结构（开发者）
 
@@ -105,17 +106,20 @@ Elitor/
 
 ## 四、开发 / 构建命令
 
-环境要求：Node.js ≥ 22.13（本项目在 Node 22.23.2 / npm 10.9.8 验证）；生成图标需要 Python + Pillow ≥ 9.4。
+环境要求：Node.js ≥ 22.13、npm ≥ 10（npm 9 会跳过 `maker-deb` 的 optional dependency，
+导致 Linux 打包失败）；生成图标需要 Python + Pillow ≥ 9.4。Ubuntu 26.04 / Node 22.22.1 /
+npm 10.9.8 已跑通，Windows 11 / Node 22 已验证。
 
 ```bash
 # 0) 重新生成应用图标（可选；产物 assets/icon.png + icon.ico + icon.icns）
-python scripts/generate-icon.py
+python3 scripts/generate-icon.py     # Ubuntu 没有 python 命令；Windows 可用 python
 
 # 1) 安装依赖（electron 二进制走 npmmirror 镜像）
 npm install
 
 # 2) 开发模式（热更新，自动拉起应用）
-npm start
+npm start            # Windows / macOS
+npm run start:linux  # Linux：显式传 --no-sandbox，PDF 导出才能创建打印 renderer
 
 # 3) 类型检查（tsc --noEmit）
 npm run lint
@@ -125,6 +129,11 @@ npm run make:win      # Windows -> out/make/zip/win32/x64/*.zip
 npm run make:mac      # macOS   -> out/make/*.dmg（仅 arm64）
 npm run make:linux    # Linux   -> out/make/deb/x64/*.deb
 ```
+
+> Ubuntu 26.04 自带 npm 9.2；它不会安装 `@electron-forge/maker-deb` 的 optional dependency
+> `electron-installer-debian`，表现为打包时找不到该模块。请使用 npm ≥ 10，例如：
+> `npm install -g npm@10.9.8 --prefix "$HOME/.local"`，并把 `$HOME/.local/bin` 加入 `PATH`。
+> `scripts/build-linux.sh` 会先检查 npm 主版本，低于 10 直接报错退出。
 
 跨平台交付脚本（会先 `npm ci` + 类型检查，再把产物复制到 `release/` 并输出校验值）：
 
@@ -145,7 +154,7 @@ bash scripts/build-linux.sh                                      # Linux (需 dp
 - 文件名一律小写连字符：`vite.main.config.ts`、`VditorView.tsx`（React 组件用 PascalCase）。
 - 渲染进程常量/枚举用驼峰：`type View = 'preview' | 'source' | 'wysiwyg' | 'split'`。
 - 主进程 IPC 通道用 `动词:对象` 冒号小写命名，如 `doc:save`、`file:exportPdf`、`menu:command`。
-- 产物目录：`out/`（打包文件夹）、`release/`（交付 zip）、`.vite/`（构建中间产物）。
+- 产物目录：`out/`（打包文件夹）、`release/`（交付产物：zip/dmg/deb）、`.vite/`（构建中间产物）。
 
 ### 关键实现说明
 
@@ -156,7 +165,7 @@ bash scripts/build-linux.sh                                      # Linux (需 dp
 - **Vditor 本地化**：打包时通过 `forge.config.js` 的 `extraResource` 把 `node_modules/vditor`
   复制到 `resources/vditor`；主进程按 `app.isPackaged` 决定注入的 `--vditor-cdn=file://…` 路径。
 - **应用图标**：`assets/icon.png`（2048×2048 源图）、`icon.ico`（16–256）、`icon.icns`
-  均由 `python scripts/generate-icon.py` 生成，**勿手改**。`forge.config.js` 的
+  均由 `python3 scripts/generate-icon.py` 生成（Windows 可用 `python`），**勿手改**。`forge.config.js` 的
   `packagerConfig.icon` **故意不带扩展名**——electron-packager 会按平台选 `.ico`（win32）
   或 `.icns`（darwin）。主进程 `BrowserWindow.icon` 用 PNG：开发模式读项目 `assets/`，
   打包版读 `resources/assets/`（`extraResource` 把整个 `assets/` 随包带出，asar 内没有 assets）。
@@ -170,12 +179,25 @@ bash scripts/build-linux.sh                                      # Linux (需 dp
 - **关闭 vs 退出**：主进程用 `before-quit` 标记退出意图，`confirm-close` 携带
   `{ reason: 'quit' | 'close' }`；渲染进程分别调用 `quit()` / `closeWindow()`。
   macOS 上 `Cmd+W` 只关窗，`Cmd+Q` 才退出。
-- **Linux 沙箱回退**：`chrome-sandbox` 非 root 且无 SUID、或系统限制非特权 user namespace 时，
-  主进程自动加 `--no-sandbox` 并打印警告。可用 `ELITOR_FORCE_SANDBOX=1` 强制开启、
-  `ELITOR_FORCE_NO_SANDBOX=1` 强制关闭。
+- **Linux 沙箱回退**：`chrome-sandbox` 非 root 且无 SUID、或系统限制非特权 user namespace 时：
+  - 安装版 `.deb` 的 `chrome-sandbox` 被 electron-installer-debian 设为 root:root + 4755，正常走沙箱；
+  - 绿色解压版沙箱不可用时，主进程在 `ready` 阶段带 `--no-sandbox` **自我重启一次**。
+    不能只调用 `app.commandLine.appendSwitch('no-sandbox')`——Linux 上晚追加的开关会让之后
+    新建的 renderer（PDF 导出的隐藏窗口）在共享内存初始化时崩溃；
+  - 开发模式不要依赖自我重启（会连同 Forge/Vite 进程一起退出），请用 `npm run start:linux`；
+  - `ELITOR_FORCE_SANDBOX=1` 强制开启沙箱，`ELITOR_FORCE_NO_SANDBOX=1` 强制关闭。
+- **Linux .deb 元数据**：`maker-deb` 的 `bin: 'Elitor'` 必须与 packager 产物的大小写一致
+  （Linux 文件系统区分大小写）；MIME 选项是单数 `mimeType`（写成 `mimeTypes` 会被静默忽略）；
+  桌面项为 `Exec=elitor %U`，主进程的 argv 解析必须支持 `file://`（用 `fileURLToPath` 还原）。
+- **启动文件打开**：主进程在 `ready` 时缓存启动参数中的文件；React 注册好 `file:opened`
+  监听后通过 `renderer:ready` 通报，主进程再投递。不要只依赖 `did-finish-load`——
+  它可能早于 React 挂载，导致事件丢失。
 - **图片策略**：上传/粘贴图片一律转 base64 内嵌进 Markdown，保证单文件可迁移；
   所见即所得视图里手写或填入的本地图片路径（相对/绝对）也会被主进程 `image:read`
   读成 base64 自动内嵌；预览与 PDF 导出时把尚未内嵌的相对/绝对路径图片重写为 `file://` 才能显示。
+- **分栏图片重写**：`fixImages` 在 sv 模式的 `MutationObserver` 回调里执行，**值相同时绝不能
+  再 `setAttribute('src', ...)`**——重复写入同一个 URL 会再次触发观察器，渲染进程会无限循环
+  （实测 100% CPU）。
 - **Vditor 上传约定**：Vditor 4 的 `upload.handler` 返回字符串会被当作“错误信息”显示在提示条
   且不会插入内容，返回 `null` 才是成功——插入动作必须由 handler 自己完成（用 `vd.insertMD` 插入
   Markdown，不要返回 JSON 字符串，否则提示条会显示整串 JSON）。
@@ -210,15 +232,24 @@ bash scripts/build-linux.sh                                      # Linux (需 dp
   `fileURLToPath` 往返一致，`isAbsolute` 判断正确。
 - **Word 导出**：用真实文档（含中文、代码块、转义符）经真实 UI 链路触发，确认生成 docx 并弹出保存对话框。
 - **目录**：经 CDP 逐项验证（层级缩进、展开折叠、点击跳转、滚动反高亮、持久化、视图限制等）。
-- **macOS / Linux**：需在对应真机上完成安装包冒烟（应用菜单、`Cmd+Q`/`Cmd+W`、Finder 打开、
-  `.deb` 文件关联与卸载、沙箱回退），Windows 上无法交叉验证。
+- **Ubuntu 26.04 x64 / Node 22.22.1 / npm 10.9.8 已验证**：
+  - 开发模式 `npm run start:linux` 启动正常，CDP 确认四视图、目录、本地图片转 base64；
+  - 打包版 `out/Elitor-linux-x64`：沙箱不可用时自动重启、启动参数 `file://` 文件打开、
+    PDF（中文 + 图片）、Word 导出（含图片）、Word 导入均通过；
+  - `npm run make:linux` 与 `bash scripts/build-linux.sh` 产出 deb；解包检查
+    `chrome-sandbox` 为 4755、`.desktop` 含 `Exec=elitor %U` / `MimeType=text/markdown;`，
+    解包运行通过。
+  - 待办：用 `sudo apt install` 安装 deb 后做应用菜单、`gio open` 文件关联与卸载冒烟。
+- **macOS**：需在 Apple Silicon 真机完成 dmg 安装、Finder 打开、`Cmd+Q`/`Cmd+W` 冒烟；
+  Windows/Linux 上无法交叉验证。
 - 已知边界：
   - 应用未签名：Windows SmartScreen、macOS Gatekeeper 会提示；mac 提示「已损坏」时执行
     `xattr -dr com.apple.quarantine /Applications/Elitor.app`。
-  - macOS 仅 arm64；Linux 绿色解压版可能需要修 `chrome-sandbox` 权限。
+  - macOS 仅 arm64；Linux 绿色解压版沙箱不可用时会自动带 `--no-sandbox` 重启，也可按上文修
+    `chrome-sandbox` 权限以启用沙箱。
   - 字体渲染依赖系统字体；Linux 导出中文 PDF 建议装 `fonts-noto-cjk`。
   - Word 导出基于自写解析器，覆盖常用语法；极端复杂文档建议用预览核对。
-  - `.deb` 的维护者/主页目前是占位值，正式分发前请修改 `forge.config.js`。
+  - `.deb` 的维护者/主页已在 `forge.config.js` 填写；正式分发前如需变更请同步修改。
 
 ## 六、License
 

@@ -8,10 +8,12 @@
   "author": "Elitor",
   "license": "MIT",
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.13",
+    "npm": ">=10"
   },
   "scripts": {
     "start": "electron-forge start",
+    "start:linux": "electron-forge start -- --no-sandbox",
     "package": "electron-forge package",
     "make": "electron-forge make",
     "make:win": "electron-forge make --platform=win32 --arch=x64",

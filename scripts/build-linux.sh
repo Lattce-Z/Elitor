@@ -5,6 +5,12 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+npm_major="$(npm --version | cut -d. -f1)"
+if [ "${npm_major:-0}" -lt 10 ]; then
+  echo "error: npm >= 10 required (found $(npm --version)); npm 9 skips maker-deb's optional dependency" >&2
+  exit 1
+fi
+
 if [ "$(uname -s)" != "Linux" ]; then
   echo "error: .deb can only be built on Linux" >&2
   exit 1

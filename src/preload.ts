@@ -65,6 +65,8 @@ const api = {
   },
 
   // 状态上报与控制
+  // React 挂载并在渲染进程注册好 file:opened 后报到，主进程再投递启动文件
+  rendererReady: () => ipcRenderer.send('renderer:ready'),
   setDocModified: (dirty: boolean) => ipcRenderer.send('doc:modified', dirty),
   quit: () => ipcRenderer.invoke('app:quit'),
   closeWindow: () => ipcRenderer.invoke('app:closeWindow'),

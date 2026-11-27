@@ -292,6 +292,8 @@ export default function App() {
       }
     });
     window.elitor.onFileOpened((p) => commandsRef.current.openPathGuarded(p));
+    // 订阅完成后再通知主进程投递启动参数里的文件；避免打开事件早于 listener 丢失
+    window.elitor.rendererReady();
     window.elitor.onConfirmClose(({ reason }) => {
       // 主进程拦截到关闭/退出且文档有未保存更改。
       // 用 modifiedRef：这个订阅只注册一次，闭包里的 modified 会是初始值。

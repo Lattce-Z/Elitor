@@ -17,7 +17,11 @@ export function fixImages(root: HTMLElement, baseDir: string | null): void {
     const src = img.getAttribute('src') || '';
     if (!src) return;
     const abs = resolveLocalPath(src, baseDir);
-    if (abs) img.setAttribute('src', fileUrl(abs));
+    if (!abs) return;
+    const next = fileUrl(abs);
+    // 值相同时绝不能 setAttribute：sv 模式的 MutationObserver 监听 src，
+    // 重复写入同一个值会再次触发自身，渲染进程会一直 100% CPU（已实测）。
+    if (next !== src) img.setAttribute('src', next);
   });
 }
 
