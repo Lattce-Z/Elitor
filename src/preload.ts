@@ -22,11 +22,10 @@ const api = {
     ipcRenderer.invoke('file:save', filePath, content),
   saveFileAs: (content: string) => ipcRenderer.invoke('file:saveAs', content),
   readTextFile: (filePath: string) => ipcRenderer.invoke('file:readText', filePath),
-  readImageAsDataUrl: (filePath: string) => ipcRenderer.invoke('image:read', filePath),
-  writeImage: (payload: { dir: string; name: string; data: Uint8Array }) =>
-    ipcRenderer.invoke('file:writeImage', payload),
   exportPdf: (payload: { html: string; title: string }) =>
     ipcRenderer.invoke('export:pdf', payload),
+  exportHtml: (payload: { html: string; title: string }) =>
+    ipcRenderer.invoke('export:html', payload),
   exportWord: (payload: { markdown: string; suggestedName: string; baseDir?: string | null }) =>
     ipcRenderer.invoke('export:word', payload),
   importWord: () => ipcRenderer.invoke('import:word'),
@@ -43,6 +42,7 @@ const api = {
     extname: (p: string) => path.extname(p),
     isAbsolute: (p: string) => path.isAbsolute(p),
     resolve: (...parts: string[]) => path.resolve(...parts),
+    relative: (from: string, to: string) => path.relative(from, to),
     toFileURL: (p: string) => pathToFileURL(p).href,
     fileURLToPath: (u: string) => fileURLToPath(u),
   },
@@ -68,6 +68,7 @@ const api = {
   // React 挂载并在渲染进程注册好 file:opened 后报到，主进程再投递启动文件
   rendererReady: () => ipcRenderer.send('renderer:ready'),
   setDocModified: (dirty: boolean) => ipcRenderer.send('doc:modified', dirty),
+  setAutoSaveChecked: (enabled: boolean) => ipcRenderer.send('menu:autosaveChecked', enabled),
   quit: () => ipcRenderer.invoke('app:quit'),
   closeWindow: () => ipcRenderer.invoke('app:closeWindow'),
 };

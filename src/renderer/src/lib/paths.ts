@@ -20,6 +20,33 @@ export function linkBaseFor(dir: string | null): string {
 }
 
 /**
+ * 还原 URL 里的 %XX 百分号编码。
+ * Lute 会把非 ASCII 字符与空格写成 `%E5%9B%BE...`（如 `<./图片/截图 2026.png>` 渲染出的
+ * src 就是 `./%E5%9B%BE%E7%89%87/...%202026.png`）。不解码就去 path.resolve，会得到
+ * 带字面 `%XX` 的不存在路径，图片必然加载失败。
+ * 文件名里本身带 `%`（如 `100%.png`）时 decodeURIComponent 会抛错，此时保持原样。
+ */
+export function decodePathEscapes(s: string): string {
+  if (!s.includes('%')) return s;
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+/**
+ * 绝对路径 -> 文档目录下的相对路径（正斜杠，便于 Markdown 跨平台）。
+ * 目标不在文档目录内（需要 `..` 或跨盘符）时返回 null，调用方保留原值。
+ */
+export function relativeToDoc(abs: string, baseDir: string | null): string | null {
+  if (!baseDir) return null;
+  const rel = window.elitor.path.relative(baseDir, abs);
+  if (!rel || rel === '' || rel.startsWith('..') || window.elitor.path.isAbsolute(rel)) return null;
+  return rel.replace(/\\/g, '/');
+}
+
+/**
  * 把 Markdown 里的图片/链接地址解析成宿主平台上的绝对路径。
  * - 远程 / data / blob：返回 null（调用方跳过）
  * - file://：还原为本地路径
@@ -28,16 +55,20 @@ export function linkBaseFor(dir: string | null): string {
  * - 无 baseDir（未保存文档）：返回 null
  */
 export function resolveLocalPath(src: string, baseDir: string | null): string | null {
-  const raw = src.trim();
-  if (!raw || REMOTE.test(raw)) return null;
+  const trimmed = src.trim();
+  if (!trimmed || REMOTE.test(trimmed)) return null;
 
-  if (/^file:/i.test(raw)) {
+  // file:// 交给 fileURLToPath 自己解码（它已处理 %XX）
+  if (/^file:/i.test(trimmed)) {
     try {
-      return window.elitor.path.fileURLToPath(raw);
+      return window.elitor.path.fileURLToPath(trimmed);
     } catch {
       return null;
     }
   }
+
+  // 其余分支先还原 %XX：Vditor/Lute 会把中文与空格编码进 src
+  const raw = decodePathEscapes(trimmed);
 
   if (window.elitor.platform === 'win32') {
     if (WIN_ABS.test(raw) || WIN_UNC.test(raw)) return raw;

@@ -1,8 +1,8 @@
 {
   "name": "elitor",
   "productName": "Elitor",
-  "version": "1.0.0",
-  "description": "Elitor - 本地桌面 Markdown 编辑器（绿色版）",
+  "version": "1.3.0",
+  "description": "Elitor - 本地桌面 Markdown 编辑器",
   "main": ".vite/build/main.cjs",
   "private": true,
   "author": "Elitor",
@@ -19,12 +19,15 @@
     "make:win": "electron-forge make --platform=win32 --arch=x64",
     "make:mac": "electron-forge make --platform=darwin --arch=arm64",
     "make:linux": "electron-forge make --platform=linux --arch=x64",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
   "devDependencies": {
     "@electron-forge/cli": "^8.0.1",
     "@electron-forge/maker-deb": "^8.0.1",
     "@electron-forge/maker-dmg": "^8.0.1",
+    "@electron-forge/maker-squirrel": "^8.0.1",
     "@electron-forge/maker-zip": "^8.0.1",
     "@electron-forge/plugin-vite": "^8.0.1",
     "@tailwindcss/vite": "^4.3.3",
@@ -33,9 +36,11 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.2",
     "electron": "^44.7.2",
+    "jsdom": "^31.3.0",
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2",
-    "vite": "^8.3.4"
+    "vite": "^8.3.4",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
     "@codemirror/lang-markdown": "^6.5.2",

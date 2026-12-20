@@ -17,5 +17,5 @@
     "useDefineForClassFields": true,
     "types": ["vite/client", "node"]
   },
-  "include": ["src", "forge.config.js", "vite.*.config.ts"]
+  "include": ["src", "test", "forge.config.js", "vite.*.config.ts", "vitest.config.mts"]
 }

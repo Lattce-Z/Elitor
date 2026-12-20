@@ -1,7 +1,11 @@
 import { useEffect, useRef } from 'react';
 import Vditor from 'vditor';
-import { fixImages, linkBaseFor } from '../lib/markdown';
-import { resolveLocalPath } from '../lib/paths';
+import { fixImages, linkBaseFor, restoreLocalImageSrcs } from '../lib/markdown';
+import {
+  createTextareaSearchAdapter,
+  createWysiwygSearchAdapter,
+  type EditorSearchAdapter,
+} from '../lib/search-adapters';
 
 export type VditorMode = 'wysiwyg' | 'sv';
 
@@ -12,6 +16,12 @@ interface Props {
   onValueChange: (md: string) => void;
   /** 上抛内容根（同时是滚动容器），供目录面板扫描标题；仅 wysiwyg 模式下给出 */
   onContentRoot?: (el: HTMLElement | null) => void;
+  /** 切回标签时恢复的滚动位置（仅挂载时读取） */
+  initialScrollTop?: number;
+  /** 滚动时回调（写入 ref 映射，不上抛 state，避免每次滚动重渲染） */
+  onScrollTopChange?: (top: number) => void;
+  /** 编辑器就绪后上抛搜索适配器；卸载时传 null */
+  onSearchAdapter?: (adapter: EditorSearchAdapter | null) => void;
 }
 
 const TOOLBAR: Array<string | { name: string; tip: string }> = [
@@ -51,7 +61,8 @@ function imageAltFrom(name: string): string {
   return alt || 'image';
 }
 
-// 图片一律以 base64 内嵌：单文件绿色便携、无路径解析问题、各模式渲染一致。
+// 工具栏插入/拖入的图片以 base64 内嵌：单文件绿色便携、无需落盘。
+// （文档里手写的本地路径图片不是这条路径，见下方 after 里的 fixImages。）
 // Vditor 4 约定 upload.handler 返回 string 时会被当作“错误信息”直接显示在提示条上（且不会插入任何内容），
 // 返回 null 才是成功；插入动作必须由 handler 自己完成（vd.insertMD 插入 Markdown）。
 async function insertImagesAsMarkdown(vd: Vditor, files: File[]): Promise<string | null> {
@@ -69,38 +80,19 @@ async function insertImagesAsMarkdown(vd: Vditor, files: File[]): Promise<string
   return failed > 0 ? `已插入 ${lines.length} 张，${failed} 张读取失败` : null;
 }
 
-// wysiwyg 模式下把本地路径图片内嵌为 base64：裸路径（如 D:\a.png、./a.png）浏览器无法加载，
-// 转成 data URL 即可显示；Vditor 的 DOM2Md 随后会把 base64 写回 Markdown，符合项目“图片一律 base64 内嵌”策略
-async function localImgToBase64(root: HTMLElement, baseDir: string | null): Promise<void> {
-  const pending: Promise<void>[] = [];
-  root.querySelectorAll('img').forEach((img) => {
-    const src = img.getAttribute('src') || '';
-    if (!src || /^(https?:|data:|blob:)/i.test(src)) return;
-    if (img.dataset.elitorLocalImg === 'busy') return; // 防并发重复读取
-    img.dataset.elitorLocalImg = 'busy';
-    // 手写的 file:// 也一并转换为 base64，保存后文档才可移植
-    const abs = resolveLocalPath(src, baseDir);
-    if (!abs) {
-      // 未保存文档（无 baseDir）时相对路径无从解析，保持原样
-      delete img.dataset.elitorLocalImg;
-      return;
-    }
-    pending.push(
-      window.elitor
-        .readImageAsDataUrl(abs)
-        .then((r) => {
-          if (r.ok) img.setAttribute('src', r.dataUrl); // 替换后再次触发观察时已被 data: 跳过
-          delete img.dataset.elitorLocalImg;
-        })
-        .catch(() => {
-          delete img.dataset.elitorLocalImg;
-        }),
-    );
-  });
-  await Promise.all(pending);
-}
+// 本地路径图片的显示统一走 lib/markdown.ts 的 fixImages（改成 file:// 直连），
+// 不再读字节流转 base64：md 里保留相对路径，图片按需由浏览器加载。
 
-export function VditorView({ mode, value, baseDir, onValueChange, onContentRoot }: Props) {
+export function VditorView({
+  mode,
+  value,
+  baseDir,
+  onValueChange,
+  onContentRoot,
+  initialScrollTop,
+  onScrollTopChange,
+  onSearchAdapter,
+}: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const vdRef = useRef<Vditor | null>(null);
 
@@ -108,10 +100,24 @@ export function VditorView({ mode, value, baseDir, onValueChange, onContentRoot 
   // 若把它写进下面的 useEffect 依赖，会导致每次输入都 destroy + new Vditor
   const onRootRef = useRef(onContentRoot);
   onRootRef.current = onContentRoot;
+  const onScrollRef = useRef(onScrollTopChange);
+  onScrollRef.current = onScrollTopChange;
+  const onSearchAdapterRef = useRef(onSearchAdapter);
+  onSearchAdapterRef.current = onSearchAdapter;
+  const onValueChangeRef = useRef(onValueChange);
+  onValueChangeRef.current = onValueChange;
+  // 只取挂载时的初始值：父组件以 key=tabId-view 强制重挂载，重挂载即换标签/视图
+  const initialScrollTopRef = useRef(initialScrollTop ?? 0);
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    let scrollEl: HTMLElement | null = null;
+    let restoreRaf = 0;
+    let searchAdapter: EditorSearchAdapter | null = null;
+    const onScroll = () => {
+      if (scrollEl) onScrollRef.current?.(scrollEl.scrollTop);
+    };
 
     const vd = new Vditor(host, {
       mode,
@@ -124,6 +130,8 @@ export function VditorView({ mode, value, baseDir, onValueChange, onContentRoot 
       placeholder: '输入 Markdown 内容，或使用工具栏插入表格、图片…',
       cache: { enable: false },
       tab: '  ',
+      // Vditor 默认 800ms 防抖才回调 options.input；缩短以降低失焦/关窗时读到旧内容的风险
+      undoDelay: 200,
       cdn: window.elitor.vditorCdn,
       counter: { enable: true, type: 'markdown' },
       preview: {
@@ -146,32 +154,73 @@ export function VditorView({ mode, value, baseDir, onValueChange, onContentRoot 
         handler: (files) =>
           insertImagesAsMarkdown(vd, files) as unknown as Promise<string> | Promise<null>,
       },
-      input: (v) => onValueChange(v),
+      // 回写保护：IR 模式下 DOM 里的图片 src 是 file:// 绝对地址，
+      // 直接交给上层会把盘符路径写进 Markdown，这里还原成文档相对路径。
+      input: (v) => onValueChangeRef.current(restoreLocalImageSrcs(v, baseDir)),
       after: () => {
         vdRef.current = vd;
         // 目录面板需要的是「能滚动的那个元素」，也就是 wysiwyg 的 <pre class="vditor-reset">
         onRootRef.current?.(mode === 'wysiwyg' ? (vd.vditor.wysiwyg?.element ?? null) : null);
-        // 分栏模式：预览窗里手动写的相对图片路径 -> 绝对 file:// 显示
-        if (mode === 'sv' && baseDir) {
+        // 本地图片：分栏预览窗与所见即所得编辑区都把相对路径改成绝对 file:// 直连
+        //（webSecurity: false 已放开 file:// 加载，不需要读字节流转 base64）
+        if (baseDir) {
           const observer = new MutationObserver(() => fixImages(host, baseDir));
           observer.observe(host, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'] });
           fixImages(host, baseDir);
           (vd as unknown as { __elitorObs?: MutationObserver }).__elitorObs = observer;
         }
-        // 所见即所得模式：本地路径图片 -> base64 内嵌显示（不依赖打包版 file:// 页面）
+        // 滚动位置记忆：wysiwyg 是 <pre class="vditor-reset">；sv 模式的源码窗是 textarea.vditor-sv
+        const sv = (vd.vditor as unknown as { sv?: { element?: HTMLElement } }).sv;
+        scrollEl = mode === 'wysiwyg' ? (vd.vditor.wysiwyg?.element ?? null) : (sv?.element ?? null);
+        if (scrollEl) {
+          scrollEl.addEventListener('scroll', onScroll, { passive: true });
+          const initial = initialScrollTopRef.current;
+          if (initial > 0) {
+            restoreRaf = requestAnimationFrame(() => {
+              if (scrollEl && scrollEl.isConnected) scrollEl.scrollTop = initial;
+            });
+          }
+        }
+        // 搜索适配器：wysiwyg 走文本节点 + CSS Highlight API，sv 走 textarea
+        const flushValue = () => {
+          try {
+            onValueChangeRef.current(restoreLocalImageSrcs(vd.getValue(), baseDir));
+          } catch {
+            /* 读取失败不影响主流程 */
+          }
+        };
         if (mode === 'wysiwyg') {
-          const observer = new MutationObserver(() => {
-            void localImgToBase64(host, baseDir);
-          });
-          observer.observe(host, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'] });
-          void localImgToBase64(host, baseDir);
-          (vd as unknown as { __elitorObs?: MutationObserver }).__elitorObs = observer;
+          const root = vd.vditor.wysiwyg?.element;
+          if (root) {
+            searchAdapter = { ...createWysiwygSearchAdapter(root), flushValue };
+            onSearchAdapterRef.current?.(searchAdapter);
+          }
+        } else {
+          const ta = sv?.element;
+          if (ta && ta.tagName === 'TEXTAREA') {
+            searchAdapter = { ...createTextareaSearchAdapter(ta as HTMLTextAreaElement), flushValue };
+            onSearchAdapterRef.current?.(searchAdapter);
+          }
         }
       },
     });
 
     return () => {
+      // 卸载前把防抖中的最新内容同步给上层，避免切标签/切视图/关窗前丢失最后一段输入
+      try {
+        searchAdapter?.flushValue?.();
+      } catch {
+        /* 忽略 */
+      }
       onRootRef.current?.(null); // 必须在 destroy 之前置空，避免目录面板监听已销毁的 DOM
+      onSearchAdapterRef.current?.(null);
+      try {
+        searchAdapter?.clearHighlight();
+      } catch {
+        /* 忽略 */
+      }
+      if (restoreRaf) cancelAnimationFrame(restoreRaf);
+      if (scrollEl) scrollEl.removeEventListener('scroll', onScroll);
       try {
         (vd as unknown as { __elitorObs?: MutationObserver }).__elitorObs?.disconnect();
       } catch {
@@ -180,7 +229,7 @@ export function VditorView({ mode, value, baseDir, onValueChange, onContentRoot 
       vd.destroy();
       vdRef.current = null;
     };
-    // 父组件以 key=view-file 强制重挂载；baseDir 变化即换文件，一并重建
+    // 父组件以 key=tabId-view 强制重挂载；baseDir 变化即换文件，一并重建
   }, [mode, baseDir]);
 
   return (

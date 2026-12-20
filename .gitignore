@@ -5,3 +5,7 @@ release/
 /main.cjs
 *.log
 .DS_Store
+
+# 打包临时输出目录（规避 VSCode 占用 out/ 时的 EBUSY）
+out-verify/
+out-*/

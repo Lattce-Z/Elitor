@@ -11,7 +11,7 @@ import {
 import { cn } from '../lib/ui';
 
 interface Props {
-  /** 当前视图的内容根，同时就是滚动容器（由 VditorView / PreviewView 上抛）；未就绪时为 null */
+  /** 当前视图的内容根，同时就是滚动容器（由 VditorView 上抛）；未就绪时为 null */
   root: HTMLElement | null;
   onClose: () => void;
 }

@@ -1,6 +1,6 @@
 // 主进程：Markdown -> docx 生成（在主进程 Node 环境中运行，docx/jszip 可用 Buffer）
-// 样式目标：与 Vditor light 预览（.vditor-reset / .preview-pane）视觉对齐，
-// 颜色/字号/间距取自 vditor/dist/index.css 与应用内预览容器样式。
+// 样式目标：与 Vditor light 主题的渲染效果（.vditor-reset）视觉对齐，
+// 颜色/字号/间距取自 vditor/dist/index.css。
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -38,7 +38,7 @@ const FONT_EA = 'Microsoft YaHei'; // 东亚字体（预览字体栈中的微软
 const FONT_MONO = 'Consolas'; // 等宽字体（预览代码字体栈首项）
 
 const BODY_SIZE = 22; // 正文 11pt（预览 15px）
-const BODY_LINE = 408; // 行距 1.7（预览 .preview-pane line-height）
+const BODY_LINE = 408; // 行距 1.7（与 .vditor-reset 正文行高一致）
 const PARA_AFTER = 240; // 段后 12pt（预览 p margin-bottom 16px）
 const HEAD_BEFORE = 360; // 标题段前 18pt（预览 h margin-top 24px）
 const HEAD_AFTER = 240; // 标题段后 12pt（预览 h margin-bottom 16px）
@@ -103,6 +103,21 @@ function parseImageSize(buf: Buffer, type: ImgType): { width: number; height: nu
   return null;
 }
 
+// 归一化图片地址：Markdown 里含空格的地址常写成 `![x](<图片/a b.png>)`，
+// 尖括号只是语法包裹，不是路径的一部分；`%20` 等编码也要还原成真实文件名。
+function normalizeImgRef(raw: string): string {
+  let s = raw.trim();
+  if (s.startsWith('<') && s.endsWith('>')) s = s.slice(1, -1).trim();
+  if (!/^data:/i.test(s) && s.includes('%')) {
+    try {
+      s = decodeURIComponent(s);
+    } catch {
+      /* 文件名本身含 %，保持原样 */
+    }
+  }
+  return s;
+}
+
 // 解析图片引用为位图 Buffer：支持 data URL / http(s) / 本地路径（相对路径按文档目录 baseDir 解析）
 async function resolveImageBuf(url: string, baseDir: string | null): Promise<Buffer | null> {
   if (url.startsWith('data:')) {
@@ -165,7 +180,7 @@ async function parseInline(text: string, baseDir: string | null): Promise<Inline
     last = m.index + tok.length;
     if (tok.startsWith('![')) {
       const alt = /^!\[([^\]]*)\]/.exec(tok)?.[1] || '图片';
-      const url = /^!\[[^\]]*\]\(([^)]*)\)/.exec(tok)?.[1]?.trim() ?? '';
+      const url = normalizeImgRef(/^!\[[^\]]*\]\(([^)]*)\)/.exec(tok)?.[1] ?? '');
       const buf = await resolveImageBuf(url, baseDir);
       const type = buf ? detectImgType(buf) : null;
       const size = buf && type ? parseImageSize(buf, type) : null;

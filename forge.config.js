@@ -1,6 +1,9 @@
 const path = require('path');
 
 module.exports = {
+  // 默认 out/；VSCode 打开/索引 out/ 下的 app.asar 会锁文件导致 EBUSY，
+  // 可用 ELITOR_OUT_DIR=out-verify 临时换目录验证打包。
+  outDir: process.env.ELITOR_OUT_DIR || 'out',
   packagerConfig: {
     asar: true,
     name: 'Elitor',
@@ -42,6 +45,24 @@ module.exports = {
     {
       name: '@electron-forge/maker-zip',
       platforms: ['win32'],
+    },
+    // Windows：Squirrel 安装版（ElitorSetup.exe，装到 %LOCALAPPDATA%\Elitor，
+    // 安装/更新时由主进程注册 .md 文件关联；数据放 %APPDATA%\Elitor，升级不丢）
+    {
+      name: '@electron-forge/maker-squirrel',
+      platforms: ['win32'],
+      config: {
+        // 不要写小写 elitor：安装目录、快捷方式、控制面板显示名都由它决定
+        name: 'Elitor',
+        title: 'Elitor',
+        setupExe: 'ElitorSetup.exe',
+        setupIcon: path.resolve(__dirname, 'assets', 'icon.ico'),
+        iconUrl: 'https://raw.githubusercontent.com/Lattce-Z/Elitor/main/assets/icon.ico',
+        // Squirrel 的 MSI 只是附赠品，安装版用 Setup.exe 即可（也避免依赖外置 WiX）
+        noMsi: true,
+        description: '本地桌面 Markdown 编辑器',
+        authors: 'Elitor',
+      },
     },
     // macOS：dmg 安装包（需在 macOS 上构建）
     {

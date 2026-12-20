@@ -2,7 +2,7 @@ import {
   ChevronDown,
   Code2,
   Columns2,
-  Eye,
+  FileCode,
   FileDown,
   FileInput,
   FileOutput,
@@ -25,14 +25,14 @@ import {
 } from './ui/dropdown-menu';
 import { cn } from '../lib/ui';
 import { MOD } from '../lib/platform';
+import type { ViewMode } from '../lib/documents';
 
-export type ViewMode = 'preview' | 'source' | 'wysiwyg' | 'split';
+export type { ViewMode };
 
 export const VIEW_OPTIONS: { key: ViewMode; label: string; icon: React.ReactNode }[] = [
   { key: 'wysiwyg', label: '所见即所得', icon: <PenLine size={14} /> },
   { key: 'source', label: '源码', icon: <Code2 size={14} /> },
   { key: 'split', label: '分栏', icon: <Columns2 size={14} /> },
-  { key: 'preview', label: '预览', icon: <Eye size={14} /> },
 ];
 
 export interface RecentItem {
@@ -50,12 +50,13 @@ interface Props {
   onImportWord: () => void;
   onExportPdf: () => void;
   onExportWord: () => void;
+  onExportHtml: () => void;
   recent: RecentItem[];
   onOpenRecent: (path: string) => void;
   fileName: string;
   modified: boolean;
   outlineOpen: boolean;
-  /** 当前视图是否支持目录（仅所见即所得 / 预览） */
+  /** 当前视图是否支持目录（仅所见即所得） */
   outlineAvailable: boolean;
   onToggleOutline: () => void;
 }
@@ -70,6 +71,7 @@ export function Toolbar({
   onImportWord,
   onExportPdf,
   onExportWord,
+  onExportHtml,
   recent,
   onOpenRecent,
   fileName,
@@ -162,7 +164,7 @@ export function Toolbar({
 
       {/* 目录开关：源码 / 分栏视图下不可用（置灰并说明原因，不做静默无响应） */}
       <Tooltip
-        label={outlineAvailable ? `目录 (${MOD}+Shift+O)` : '目录仅在所见即所得 / 预览视图可用'}
+        label={outlineAvailable ? `目录 (${MOD}+Shift+O)` : '目录仅在所见即所得视图可用'}
       >
         <Button
           variant="ghost"
@@ -187,25 +189,45 @@ export function Toolbar({
 
       <div className="mx-1 h-6 w-px bg-slate-200" />
 
-      {/* 导入导出 */}
+      {/* 导入 / 导出 */}
       <Tooltip label="导入 Word 为 Markdown">
         <Button variant="secondary" size="sm" onClick={onImportWord}>
           <FileInput size={14} />
           导入 Word
         </Button>
       </Tooltip>
-      <Tooltip label={`导出 PDF (${MOD}+P)`}>
-        <Button variant="secondary" size="sm" onClick={onExportPdf}>
-          <FileOutput size={14} />
-          PDF
-        </Button>
-      </Tooltip>
-      <Tooltip label="导出 Word">
-        <Button variant="secondary" size="sm" onClick={onExportWord}>
-          <FileText size={14} />
-          Word
-        </Button>
-      </Tooltip>
+
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="secondary" size="sm" aria-label="导出">
+            <FileOutput size={14} />
+            导出
+            <ChevronDown size={12} className="opacity-60" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <div className="px-2.5 py-1.5 text-xs font-medium text-slate-400">导出为</div>
+          <DropdownMenuItem
+            icon={<FileOutput size={14} className="text-slate-400" />}
+            onSelect={() => onExportPdf()}
+          >
+            PDF
+            <span className="ml-auto pl-6 text-xs text-slate-400">{MOD}+P</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            icon={<FileText size={14} className="text-slate-400" />}
+            onSelect={() => onExportWord()}
+          >
+            Word
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            icon={<FileCode size={14} className="text-slate-400" />}
+            onSelect={() => onExportHtml()}
+          >
+            HTML
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 }
