@@ -115,6 +115,12 @@ export function VditorView({
     let scrollEl: HTMLElement | null = null;
     let restoreRaf = 0;
     let searchAdapter: EditorSearchAdapter | null = null;
+    // 用户输入后、Vditor 防抖回调 input 之前为 true；避免未编辑的标签在 flushValue 时
+    // 被 Vditor 规范化后的文本误判为「有改动」
+    let hasPendingInput = false;
+    const onInput = () => {
+      hasPendingInput = true;
+    };
     const onScroll = () => {
       if (scrollEl) onScrollRef.current?.(scrollEl.scrollTop);
     };
@@ -156,7 +162,10 @@ export function VditorView({
       },
       // 回写保护：IR 模式下 DOM 里的图片 src 是 file:// 绝对地址，
       // 直接交给上层会把盘符路径写进 Markdown，这里还原成文档相对路径。
-      input: (v) => onValueChangeRef.current(restoreLocalImageSrcs(v, baseDir)),
+      input: (v) => {
+        hasPendingInput = false;
+        onValueChangeRef.current(restoreLocalImageSrcs(v, baseDir));
+      },
       after: () => {
         vdRef.current = vd;
         // 目录面板需要的是「能滚动的那个元素」，也就是 wysiwyg 的 <pre class="vditor-reset">
@@ -174,6 +183,7 @@ export function VditorView({
         scrollEl = mode === 'wysiwyg' ? (vd.vditor.wysiwyg?.element ?? null) : (sv?.element ?? null);
         if (scrollEl) {
           scrollEl.addEventListener('scroll', onScroll, { passive: true });
+          scrollEl.addEventListener('input', onInput);
           const initial = initialScrollTopRef.current;
           if (initial > 0) {
             restoreRaf = requestAnimationFrame(() => {
@@ -183,10 +193,12 @@ export function VditorView({
         }
         // 搜索适配器：wysiwyg 走文本节点 + CSS Highlight API，sv 走 textarea
         const flushValue = () => {
+          if (!hasPendingInput) return;
+          hasPendingInput = false;
           try {
             onValueChangeRef.current(restoreLocalImageSrcs(vd.getValue(), baseDir));
           } catch {
-            /* 读取失败不影响主流程 */
+            hasPendingInput = true; // 读取失败保留标记，下次再试
           }
         };
         if (mode === 'wysiwyg') {
@@ -220,7 +232,10 @@ export function VditorView({
         /* 忽略 */
       }
       if (restoreRaf) cancelAnimationFrame(restoreRaf);
-      if (scrollEl) scrollEl.removeEventListener('scroll', onScroll);
+      if (scrollEl) {
+        scrollEl.removeEventListener('scroll', onScroll);
+        scrollEl.removeEventListener('input', onInput);
+      }
       try {
         (vd as unknown as { __elitorObs?: MutationObserver }).__elitorObs?.disconnect();
       } catch {
