@@ -22,6 +22,7 @@ const api = {
     ipcRenderer.invoke('file:save', filePath, content),
   saveFileAs: (content: string) => ipcRenderer.invoke('file:saveAs', content),
   readTextFile: (filePath: string) => ipcRenderer.invoke('file:readText', filePath),
+  statFile: (filePath: string) => ipcRenderer.invoke('file:stat', filePath),
   exportPdf: (payload: { html: string; title: string }) =>
     ipcRenderer.invoke('export:pdf', payload),
   exportHtml: (payload: { html: string; title: string }) =>
@@ -68,9 +69,28 @@ const api = {
   // React 挂载并在渲染进程注册好 file:opened 后报到，主进程再投递启动文件
   rendererReady: () => ipcRenderer.send('renderer:ready'),
   setDocModified: (dirty: boolean) => ipcRenderer.send('doc:modified', dirty),
-  setAutoSaveChecked: (enabled: boolean) => ipcRenderer.send('menu:autosaveChecked', enabled),
+  // 设置页「关于」与「文件关联」
+  getAppInfo: () => ipcRenderer.invoke('app:info'),
+  associateFiles: () => ipcRenderer.invoke('app:associateFiles'),
+  openDefaultApps: () => ipcRenderer.invoke('app:openDefaultApps'),
   quit: () => ipcRenderer.invoke('app:quit'),
   closeWindow: () => ipcRenderer.invoke('app:closeWindow'),
+  // 会话恢复 / 崩溃草稿（主进程原子写入 userData/session.json）
+  readSession: () => ipcRenderer.invoke('session:read'),
+  writeSession: (data: unknown) => ipcRenderer.invoke('session:write', data),
+  // 检查更新 / 自动更新（GitHub Releases + update.electronjs.org）
+  checkUpdate: () => ipcRenderer.invoke('update:check'),
+  autoUpdate: () => ipcRenderer.invoke('update:auto'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  openUpdatePage: (url: string) => ipcRenderer.invoke('app:openExternal', url),
+  onUpdateStatus: (cb: (payload: { state: string; message?: string; version?: string }) => void) => {
+    const handler = (
+      _e: Electron.IpcRendererEvent,
+      payload: { state: string; message?: string; version?: string },
+    ) => cb(payload);
+    ipcRenderer.on('update:status', handler);
+    return () => ipcRenderer.off('update:status', handler);
+  },
 };
 
 contextBridge.exposeInMainWorld('elitor', api);

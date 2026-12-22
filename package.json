@@ -1,7 +1,7 @@
 {
   "name": "elitor",
   "productName": "Elitor",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Elitor - 本地桌面 Markdown 编辑器",
   "main": ".vite/build/main.cjs",
   "private": true,

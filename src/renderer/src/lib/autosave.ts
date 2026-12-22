@@ -6,7 +6,10 @@
 //   - 失败/取消：保留待保存内容，不自动死循环重试；下次编辑或手动 flush 时再试
 
 export const AUTOSAVE_KEY = 'elitor.autosave';
+export const AUTOSAVE_DELAY_KEY = 'elitor.autosave.delay';
 export const AUTOSAVE_DELAY_MS = 1500;
+/** 设置页提供的防抖时长档位（毫秒） */
+export const AUTOSAVE_DELAY_OPTIONS = [800, 1500, 3000, 5000];
 
 export type SaveResult = 'saved' | 'canceled' | 'error';
 
@@ -16,7 +19,7 @@ export interface AutoSaveOptions {
 }
 
 export class AutoSaveScheduler {
-  private readonly delayMs: number;
+  private delayMs: number;
   private readonly save: AutoSaveOptions['save'];
   private readonly timers = new Map<number, ReturnType<typeof setTimeout>>();
   private readonly inFlight = new Map<number, Promise<void>>();
@@ -26,6 +29,20 @@ export class AutoSaveScheduler {
   constructor(options: AutoSaveOptions) {
     this.delayMs = options.delayMs ?? AUTOSAVE_DELAY_MS;
     this.save = options.save;
+  }
+
+  /**
+   * 修改防抖时长（设置页）。已排队的待保存内容按新时长重新计时，
+   * 正在写入的标签不受影响（完成后仍按最新时长重新防抖）。
+   */
+  setDelay(delayMs: number): void {
+    if (this.disposed || !Number.isFinite(delayMs) || delayMs < 0) return;
+    if (delayMs === this.delayMs) return;
+    this.delayMs = delayMs;
+    for (const [tabId, content] of [...this.pending]) {
+      if (this.inFlight.has(tabId)) continue;
+      this.schedule(tabId, content);
+    }
   }
 
   schedule(tabId: number, content: string): void {

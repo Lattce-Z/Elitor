@@ -5,12 +5,49 @@ export interface FileResult {
   content: string;
 }
 
+export interface FileStat {
+  mtimeMs: number;
+  size: number;
+}
+
+export interface AppInfo {
+  version: string;
+  platform: string;
+  userDataPath: string;
+  packaged: boolean;
+}
+
+export interface FileAssociationReport {
+  ok: boolean;
+  /** 非 Windows 平台不提供应用内注册 */
+  unsupported: boolean;
+  exePath: string;
+  extensions: string[];
+  becameDefault: string[];
+}
+
+export interface UpdateInfo {
+  current: string;
+  latest: string;
+  url: string;
+  notes: string;
+  publishedAt: string;
+}
+
+export type CheckUpdateResult =
+  | { ok: true; info: UpdateInfo }
+  | { ok: false; error: string };
+
+export type UpdateStatus = { state: string; message?: string; version?: string };
+
 export interface ElitorBridge {
   /** 打开对话框支持多选；取消返回 null，读失败的单个文件会被跳过 */
   openFile(): Promise<FileResult[] | null>;
   saveFile(filePath: string | null, content: string): Promise<FileResult | null>;
   saveFileAs(content: string): Promise<FileResult | null>;
   readTextFile(filePath: string): Promise<string>;
+  /** 文件 mtime/size；文件不存在或无权限时返回 null */
+  statFile(filePath: string): Promise<FileStat | null>;
   exportPdf(payload: { html: string; title: string }): Promise<string | null>;
   /**
    * 导出为自包含单文件 HTML（样式/图片/公式字体已内联）。
@@ -50,11 +87,28 @@ export interface ElitorBridge {
   /** React 注册好 file:opened 订阅后调用，触发主进程投递启动文件 */
   rendererReady(): void;
   setDocModified(dirty: boolean): void;
-  /** 同步原生菜单「自动保存」勾选状态（状态本身存于渲染进程 localStorage） */
-  setAutoSaveChecked(enabled: boolean): void;
+  /** 版本号、平台与数据目录（设置页「关于」） */
+  getAppInfo(): Promise<AppInfo>;
+  /** 注册 Markdown 文件关联（仅 Windows 真正执行，其他平台 unsupported=true） */
+  associateFiles(): Promise<FileAssociationReport>;
+  /** 打开系统「默认应用」设置页（仅 Windows） */
+  openDefaultApps(): Promise<void>;
   quit(): Promise<void>;
   /** 关闭当前窗口但不退出应用（macOS 的 Cmd+W） */
   closeWindow(): Promise<void>;
+  /** 读上次会话（结构由 lib/session.ts 校验，损坏返回 null） */
+  readSession(): Promise<unknown>;
+  /** 原子写入会话（session.json） */
+  writeSession(data: unknown): Promise<boolean>;
+  /** 查 GitHub Releases 最新正式版并与当前版本比较 */
+  checkUpdate(): Promise<CheckUpdateResult>;
+  /** 启动自动更新（仅 Windows 安装版支持，其他情况返回 supported=false + 原因） */
+  autoUpdate(): Promise<{ supported: boolean; reason?: string }>;
+  /** 下载完成后重启并安装 */
+  installUpdate(): Promise<boolean>;
+  /** 打开 GitHub 页面（主进程限制为 github.com 的 http(s) 链接） */
+  openUpdatePage(url: string): Promise<boolean>;
+  onUpdateStatus(cb: (payload: UpdateStatus) => void): () => void;
 }
 
 declare global {

@@ -145,4 +145,22 @@ describe('AutoSaveScheduler 失败、取消与冲刷', () => {
     await vi.advanceTimersByTimeAsync(3000);
     expect(save).not.toHaveBeenCalled();
   });
+
+  it('修改防抖时长后，已排队内容按新时长重新计时', async () => {
+    const save = vi.fn(async (): Promise<SaveResult> => 'saved');
+    const s = new AutoSaveScheduler({ delayMs: 1000, save });
+    s.schedule(1, 'v1');
+    vi.advanceTimersByTime(600);
+    s.setDelay(3000);
+    // 旧计时被清掉，再等 1000ms 不会触发
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(save).not.toHaveBeenCalled();
+    // 新时长从重排时刻算起：再过 1400ms 仍不够，满 3000ms 才保存
+    await vi.advanceTimersByTimeAsync(1400);
+    expect(save).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith(1, 'v1');
+    s.dispose();
+  });
 });

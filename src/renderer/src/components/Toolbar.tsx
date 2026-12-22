@@ -13,6 +13,7 @@ import {
   PanelLeft,
   PenLine,
   Save,
+  Settings as SettingsIcon,
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { Tooltip } from './ui/tooltip';
@@ -53,6 +54,7 @@ interface Props {
   onExportHtml: () => void;
   recent: RecentItem[];
   onOpenRecent: (path: string) => void;
+  onOpenSettings: () => void;
   fileName: string;
   modified: boolean;
   outlineOpen: boolean;
@@ -74,6 +76,7 @@ export function Toolbar({
   onExportHtml,
   recent,
   onOpenRecent,
+  onOpenSettings,
   fileName,
   modified,
   outlineOpen,
@@ -228,6 +231,14 @@ export function Toolbar({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+
+      <div className="mx-1 h-6 w-px bg-slate-200" />
+
+      <Tooltip label={`设置 (${MOD}+,)`}>
+        <Button variant="ghost" size="icon" onClick={onOpenSettings} aria-label="设置">
+          <SettingsIcon size={17} />
+        </Button>
+      </Tooltip>
     </div>
   );
 }

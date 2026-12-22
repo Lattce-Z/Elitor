@@ -6,10 +6,15 @@ import { VditorView } from './components/VditorView';
 import { SourceView } from './components/SourceView';
 import { OutlinePanel } from './components/OutlinePanel';
 import { SearchBar, type SearchInfo } from './components/SearchBar';
+import { SettingsDialog } from './components/SettingsDialog';
 import { Button } from './components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from './components/ui/dialog';
 import { TooltipProvider } from './components/ui/tooltip';
 import { renderMarkdownToHtml, wordBufferToMarkdown } from './lib/markdown';
+import { isDiskChanged, statStamp } from './lib/external';
+import { buildSession, parseSession } from './lib/session';
+import { isNewer, markChecked, shouldAutoCheck } from './lib/update';
+import type { FileStat } from './lib/elitor';
 import { MOD } from './lib/platform';
 import { DEFAULT_SEARCH_OPTIONS, type SearchMatch, type SearchOptions } from './lib/search';
 import type { EditorSearchAdapter } from './lib/search-adapters';
@@ -19,6 +24,12 @@ import {
   AutoSaveScheduler,
   type SaveResult,
 } from './lib/autosave';
+import {
+  loadAutoSaveDelay,
+  loadDefaultView,
+  saveAutoSaveDelay,
+  saveDefaultView,
+} from './lib/settings';
 import {
   anyModified,
   createTab,
@@ -59,7 +70,7 @@ function formatClock(ts: number): string {
 
 export default function App() {
   const [tabs, setTabs] = useState<TabDoc[]>(() => [
-    createTab(0, { name: '未命名.md', content: WELCOME_MD }),
+    createTab(0, { name: '未命名.md', content: WELCOME_MD, view: loadDefaultView() }),
   ]);
   const [activeId, setActiveId] = useState(0);
   const [outlineOpen, setOutlineOpen] = useState(
@@ -76,7 +87,20 @@ export default function App() {
   const [autoSaveEnabled, setAutoSaveEnabled] = useState(
     () => localStorage.getItem(AUTOSAVE_KEY) !== '0',
   );
+  const [autoSaveDelayMs, setAutoSaveDelayMs] = useState(() => loadAutoSaveDelay());
+  const [defaultView, setDefaultView] = useState<ViewMode>(() => loadDefaultView());
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [lastAutoSaveAt, setLastAutoSaveAt] = useState<number | null>(null);
+  // 外部修改：编辑器内容被磁盘版本替换时，用修订号强制重挂载编辑器
+  const [revisions, setRevisions] = useState<Record<number, number>>({});
+  const [externalConflict, setExternalConflict] = useState<{
+    tabId: number;
+    name: string;
+    diskContent: string;
+    stamp: string;
+  } | null>(null);
+  // 会话恢复完成前不要写 session.json，否则会用初始欢迎页覆盖上次会话
+  const [sessionReady, setSessionReady] = useState(false);
   // 搜索替换面板
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchReplace, setSearchReplace] = useState(false);
@@ -112,6 +136,17 @@ export default function App() {
     async () => 'error',
   );
   const flushingCloseRef = useRef(false);
+  // 外部修改检测：每个标签最近一次见到的磁盘 stat 标记
+  const diskStampsRef = useRef<Map<number, string>>(new Map());
+  // 冲突未决的标签：暂停自动保存，避免静默覆盖别人的改动
+  const blockedAutoSaveRef = useRef<Set<number>>(new Set());
+  // 正在从磁盘重载的标签：忽略旧编辑器卸载时 flush 出来的旧内容
+  const reloadingTabsRef = useRef<Set<number>>(new Set());
+  const pollingRef = useRef(false);
+  const externalConflictRef = useRef<typeof externalConflict>(null);
+  externalConflictRef.current = externalConflict;
+  const conflictQueueRef = useRef<Array<NonNullable<typeof externalConflict>>>([]);
+  const sessionReadyRef = useRef(false);
 
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0];
 
@@ -128,14 +163,24 @@ export default function App() {
     };
   }, []);
 
-  // 自动保存开关变化：持久化、同步原生菜单勾选、取消或补排待保存任务
+  // 防抖时长设置：持久化并立即应用到调度器（已排队的待保存内容按新时长重新计时）
+  useEffect(() => {
+    saveAutoSaveDelay(autoSaveDelayMs);
+    schedulerRef.current?.setDelay(autoSaveDelayMs);
+  }, [autoSaveDelayMs]);
+
+  // 新文档默认视图：持久化，只影响之后新建的标签
+  useEffect(() => {
+    saveDefaultView(defaultView);
+  }, [defaultView]);
+
+  // 自动保存开关变化：持久化、取消或补排待保存任务
   useEffect(() => {
     try {
       localStorage.setItem(AUTOSAVE_KEY, autoSaveEnabled ? '1' : '0');
     } catch {
       /* 存储不可用则忽略 */
     }
-    window.elitor.setAutoSaveChecked(autoSaveEnabled);
     const s = schedulerRef.current;
     if (!s) return;
     if (!autoSaveEnabled) {
@@ -168,6 +213,202 @@ export default function App() {
     setTip(msg);
     tipTimer.current = setTimeout(() => setTip(null), 2400);
   }, []);
+
+  /* ---------------- 外部修改检测 ---------------- */
+  const rememberStamp = useCallback((tabId: number, stat: FileStat | null) => {
+    const stamp = statStamp(stat);
+    if (stamp) diskStampsRef.current.set(tabId, stamp);
+  }, []);
+
+  // 用磁盘内容替换标签正文：修订号变化会让编辑器重挂载（value 只在挂载时读取）
+  const reloadTabFromDisk = useCallback(
+    (tabId: number, diskContent: string, stamp: string, notify: boolean) => {
+      reloadingTabsRef.current.add(tabId);
+      blockedAutoSaveRef.current.delete(tabId);
+      schedulerRef.current?.cancel(tabId);
+      diskStampsRef.current.set(tabId, stamp);
+      commitTabs(updateTab(tabsRef.current, tabId, { content: diskContent, modified: false }));
+      setRevisions((prev) => ({ ...prev, [tabId]: (prev[tabId] ?? 0) + 1 }));
+      // 旧编辑器卸载时 flush 的旧内容必须被忽略；等本次提交完成后再解除
+      window.setTimeout(() => reloadingTabsRef.current.delete(tabId), 0);
+      if (notify) showTip('文件已在外部修改，已重新加载');
+    },
+    [commitTabs, showTip],
+  );
+
+  // 冲突排队：一次只弹一个，避免多标签同时被外部改动时互相覆盖对话框
+  const enqueueConflict = useCallback((tabId: number, diskContent: string, stamp: string) => {
+    const tab = tabsRef.current.find((t) => t.id === tabId);
+    if (!tab?.path) return;
+    if (
+      externalConflictRef.current?.tabId === tabId ||
+      conflictQueueRef.current.some((c) => c.tabId === tabId)
+    ) {
+      return;
+    }
+    // 先冻结该标签的自动保存，避免用户在对话框上犹豫时被静默覆盖
+    blockedAutoSaveRef.current.add(tabId);
+    schedulerRef.current?.cancel(tabId);
+    diskStampsRef.current.set(tabId, stamp);
+    const item = { tabId, name: tab.name, diskContent, stamp };
+    if (externalConflictRef.current) {
+      conflictQueueRef.current.push(item);
+    } else {
+      externalConflictRef.current = item;
+      setExternalConflict(item);
+    }
+  }, []);
+
+  const settleConflict = useCallback(() => {
+    externalConflictRef.current = null;
+    setExternalConflict(null);
+    const next = conflictQueueRef.current.shift();
+    if (next) {
+      externalConflictRef.current = next;
+      setExternalConflict(next);
+    }
+  }, []);
+
+  const reloadConflictTab = useCallback(() => {
+    const cur = externalConflictRef.current;
+    if (!cur) return;
+    reloadTabFromDisk(cur.tabId, cur.diskContent, cur.stamp, true);
+    settleConflict();
+  }, [reloadTabFromDisk, settleConflict]);
+
+  const keepLocalChanges = useCallback(() => {
+    const cur = externalConflictRef.current;
+    if (!cur) return;
+    // 标记已推进到最新磁盘版本：不再重复提示，下次保存会覆盖磁盘
+    diskStampsRef.current.set(cur.tabId, cur.stamp);
+    blockedAutoSaveRef.current.delete(cur.tabId);
+    settleConflict();
+  }, [settleConflict]);
+
+  const dropExternalStateForTab = useCallback((tabId: number) => {
+    diskStampsRef.current.delete(tabId);
+    blockedAutoSaveRef.current.delete(tabId);
+    reloadingTabsRef.current.delete(tabId);
+    conflictQueueRef.current = conflictQueueRef.current.filter((c) => c.tabId !== tabId);
+    if (externalConflictRef.current?.tabId === tabId) settleConflict();
+  }, [settleConflict]);
+
+  /* ---------------- 会话恢复 / 崩溃草稿 ---------------- */
+  // 启动时读上次会话：有路径的标签从磁盘重新读，脏标签用草稿内容覆盖并标脏（崩溃恢复）。
+  // 磁盘上已不存在的文件直接跳过；一个都恢复不了就保留欢迎页。
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      let restored = false;
+      let restoredDrafts = 0;
+      try {
+        const parsed = parseSession(await window.elitor.readSession());
+        if (parsed) {
+          const loaded: TabDoc[] = [];
+          const stamps: Array<[number, FileStat | null]> = [];
+          for (const s of parsed.tabs) {
+            let content: string;
+            let modified = false;
+            if (s.path) {
+              let disk: string;
+              try {
+                disk = await window.elitor.readTextFile(s.path);
+              } catch {
+                continue; // 文件已被删除/移动：不恢复这个标签
+              }
+              if (s.draft !== undefined && s.draft !== disk) {
+                content = s.draft;
+                modified = true;
+                restoredDrafts++;
+              } else {
+                content = disk;
+              }
+            } else if (s.draft !== undefined) {
+              content = s.draft;
+              modified = true;
+              restoredDrafts++;
+            } else {
+              continue; // 未命名标签没有草稿就没有可恢复的内容
+            }
+            const tab = createTab(nextTabIdRef.current++, {
+              path: s.path,
+              name: s.name,
+              content,
+              modified,
+              view: s.view,
+            });
+            loaded.push(tab);
+            if (s.path) stamps.push([tab.id, await window.elitor.statFile(s.path)]);
+          }
+          if (!cancelled && loaded.length > 0) {
+            // 启动参数可能已经先打开了文件：不重复加同路径标签，也不覆盖已有内容
+            const existing = tabsRef.current;
+            const pristine =
+              existing.length === 1 && isPristineWelcome(existing[0], WELCOME_MD);
+            const deduped = loaded.filter(
+              (t) => t.path === null || !findTabByPath(existing, t.path),
+            );
+            if (deduped.length > 0) {
+              for (const [id, st] of stamps) rememberStamp(id, st);
+              commitTabs(pristine ? deduped : [...existing, ...deduped]);
+              setActiveBoth(deduped[Math.min(parsed.activeIndex, deduped.length - 1)].id);
+              restored = true;
+            }
+          }
+        }
+      } catch (err) {
+        console.error('恢复会话失败', err);
+      }
+      if (cancelled) return;
+      sessionReadyRef.current = true;
+      setSessionReady(true);
+      if (restored) {
+        showTip(
+          restoredDrafts > 0
+            ? `已恢复上次会话，其中 ${restoredDrafts} 个标签有未保存内容`
+            : '已恢复上次打开的标签',
+        );
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [commitTabs, rememberStamp, setActiveBoth, showTip]);
+
+  // 启动时自动检查更新：24 小时内只查一次，发现新版本只提示、不打断
+  useEffect(() => {
+    if (!shouldAutoCheck()) return;
+    let cancelled = false;
+    // 稍等一会再查：先让会话恢复/首屏渲染完成，避免抢网络和提示位
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const r = await window.elitor.checkUpdate();
+          if (cancelled || !r.ok) return;
+          markChecked();
+          if (isNewer(r.info.latest, r.info.current)) {
+            showTip(`发现新版本 ${r.info.latest}，可在「设置 → 更新」中查看`);
+          }
+        } catch {
+          /* 静默失败：不打扰使用 */
+        }
+      })();
+    }, 4000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [showTip]);
+
+  // 会话落盘：标签/活动标签变化后 1s 写一次（含脏标签内容，相当于持续更新的崩溃草稿）
+  useEffect(() => {
+    if (!sessionReady) return;
+    const timer = window.setTimeout(() => {
+      if (!sessionReadyRef.current) return;
+      void window.elitor.writeSession(buildSession(tabsRef.current, activeIdRef.current));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [tabs, activeId, sessionReady]);
 
   /* ---------------- 最近文件 ---------------- */
   function loadRecent(): RecentItem[] {
@@ -206,8 +447,11 @@ export default function App() {
 
   /* ---------------- 标签操作 ---------------- */
   const addLoadedTab = useCallback(
-    (init: { path: string | null; name: string; content: string; modified?: boolean }): TabDoc => {
-      const view = activeTab()?.view ?? 'wysiwyg';
+    (
+      init: { path: string | null; name: string; content: string; modified?: boolean },
+      viewOverride?: ViewMode,
+    ): TabDoc => {
+      const view = viewOverride ?? activeTab()?.view ?? 'wysiwyg';
       const tab = createTab(nextTabIdRef.current++, { ...init, view });
       const cur = tabsRef.current;
       // 初始欢迎页尚未被改动时直接替换它，避免打开第一个文件后还留着空欢迎标签
@@ -230,6 +474,7 @@ export default function App() {
       }
       try {
         const text = await window.elitor.readTextFile(p);
+        const stat = await window.elitor.statFile(p);
         // await 期间可能已有同路径标签被打开（连点/多次拖入），再查一次
         const again = findTabByPath(tabsRef.current, p);
         if (again) {
@@ -237,7 +482,8 @@ export default function App() {
           return;
         }
         const name = window.elitor.path.basename(p);
-        addLoadedTab({ path: p, name, content: text });
+        const tab = addLoadedTab({ path: p, name, content: text });
+        rememberStamp(tab.id, stat);
         pushRecent(p, name);
         showTip('已打开 ' + name);
       } catch {
@@ -245,7 +491,7 @@ export default function App() {
         showTip('无法打开该文件');
       }
     },
-    [addLoadedTab, pushRecent, removeRecent, setActiveBoth, showTip],
+    [addLoadedTab, pushRecent, rememberStamp, removeRecent, setActiveBoth, showTip],
   );
 
   const removeTab = useCallback(
@@ -254,6 +500,13 @@ export default function App() {
       if (!cur.some((t) => t.id === id)) return;
       // 关闭标签时取消它的自动保存待办，避免保存已关闭的文档
       schedulerRef.current?.cancel(id);
+      dropExternalStateForTab(id);
+      setRevisions((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
       const nextActive = nextActiveAfterClose(cur, id, activeIdRef.current);
       // 清理该标签的滚动位置记录
       for (const key of Object.keys(scrollPositionsRef.current)) {
@@ -270,7 +523,7 @@ export default function App() {
       commitTabs(cur.filter((t) => t.id !== id));
       if (activeIdRef.current === id) setActiveBoth(nextActive);
     },
-    [activeTab, commitTabs, setActiveBoth],
+    [activeTab, commitTabs, dropExternalStateForTab, setActiveBoth],
   );
 
   /* ---------------- 未保存守卫（逐个确认） ---------------- */
@@ -314,6 +567,33 @@ export default function App() {
   }, []);
 
   /* ---------------- 保存 ---------------- */
+  // 覆盖前确认磁盘没被外部改过（轮询有 2s 间隔，保存动作前再兜一次竞态）。
+  // 返回 true 表示检测到冲突：已排队弹窗并冻结该标签的自动保存。
+  const checkDiskConflict = useCallback(
+    async (tab: TabDoc): Promise<boolean> => {
+      if (!tab.path) return false;
+      const st = await window.elitor.statFile(tab.path);
+      if (!isDiskChanged(diskStampsRef.current.get(tab.id), st)) return false;
+      const stamp = statStamp(st);
+      if (!stamp) return false;
+      let disk: string;
+      try {
+        disk = await window.elitor.readTextFile(tab.path);
+      } catch {
+        // 读不到（被删除/占用）就按普通保存流程走
+        return false;
+      }
+      // 磁盘内容与本地一致（例如只是 mtime 变了）：更新标记即可
+      if (disk === tab.content) {
+        diskStampsRef.current.set(tab.id, stamp);
+        return false;
+      }
+      enqueueConflict(tab.id, disk, stamp);
+      return true;
+    },
+    [enqueueConflict],
+  );
+
   // 返回 saved / canceled（用户取消保存对话框）/ error
   const saveTabById = useCallback(
     async (
@@ -324,6 +604,7 @@ export default function App() {
       const tab = tabsRef.current.find((t) => t.id === tabId);
       if (!tab) return 'error';
       const snapshot = tab.content;
+      if (mode === 'save' && (await checkDiskConflict(tab))) return 'canceled';
       try {
         const r =
           mode === 'saveAs'
@@ -343,6 +624,9 @@ export default function App() {
         );
         // 手动保存已落盘当前内容，取消同内容的自动保存待办
         if (stillSame) schedulerRef.current?.cancel(tabId);
+        // 记录保存后的磁盘标记：自己写入的不算外部修改
+        blockedAutoSaveRef.current.delete(tabId);
+        rememberStamp(tabId, await window.elitor.statFile(r.path));
         pushRecent(r.path, r.name);
         if (!quiet) showTip('已保存 ' + r.name);
         return 'saved';
@@ -352,7 +636,7 @@ export default function App() {
         return 'error';
       }
     },
-    [commitTabs, pushRecent, showTip],
+    [checkDiskConflict, commitTabs, enqueueConflict, pushRecent, rememberStamp, showTip],
   );
 
   const handleGuardSave = useCallback(async () => {
@@ -376,9 +660,9 @@ export default function App() {
 
   /* ---------------- 文件命令 ---------------- */
   const newFile = useCallback(() => {
-    addLoadedTab({ path: null, name: '未命名.md', content: WELCOME_MD });
+    addLoadedTab({ path: null, name: '未命名.md', content: WELCOME_MD }, defaultView);
     showTip('已新建标签页');
-  }, [addLoadedTab, showTip]);
+  }, [addLoadedTab, defaultView, showTip]);
 
   const open = useCallback(() => {
     void (async () => {
@@ -395,6 +679,7 @@ export default function App() {
             continue;
           }
           const tab = addLoadedTab({ path: r.path, name: r.name, content: r.content });
+          rememberStamp(tab.id, await window.elitor.statFile(r.path));
           focusId = tab.id;
           opened++;
           lastName = r.name;
@@ -409,7 +694,7 @@ export default function App() {
         showTip('打开文件失败');
       }
     })();
-  }, [addLoadedTab, pushRecent, setActiveBoth, showTip]);
+  }, [addLoadedTab, pushRecent, rememberStamp, setActiveBoth, showTip]);
 
   const save = useCallback(() => {
     void saveTabById(activeIdRef.current, 'save');
@@ -436,8 +721,19 @@ export default function App() {
     (reason: 'quit' | 'close') => {
       searchAdapterRef.current?.flushValue?.();
       runGuard(dirtyTabIds(tabsRef.current), () => {
-        if (reason === 'quit') void window.elitor.quit();
-        else void window.elitor.closeWindow();
+        // 用户已在守卫里做过取舍：最后写一次不带草稿的会话，避免下次启动恢复已放弃的改动
+        sessionReadyRef.current = false;
+        void (async () => {
+          try {
+            await window.elitor.writeSession(
+              buildSession(tabsRef.current, activeIdRef.current, false),
+            );
+          } catch {
+            /* 写失败不影响关闭 */
+          }
+          if (reason === 'quit') void window.elitor.quit();
+          else void window.elitor.closeWindow();
+        })();
       });
     },
     [runGuard],
@@ -460,12 +756,19 @@ export default function App() {
 
   const handleValueChange = useCallback(
     (tabId: number, md: string) => {
+      // 外部重载时旧编辑器卸载会把旧内容 flush 上来，必须丢弃，否则会覆盖刚读入的磁盘版本
+      if (reloadingTabsRef.current.has(tabId)) return;
       const cur = tabsRef.current.find((t) => t.id === tabId);
       if (!cur || cur.content === md) return;
       const next = updateTab(tabsRef.current, tabId, { content: md, modified: true });
       commitTabs(next);
-      // 自动保存只对已有路径的标签生效；未命名标签保持手动保存
-      if (autoSaveEnabledRef.current && cur.path && schedulerRef.current) {
+      // 自动保存只对已有路径、且没有未决外部冲突的标签生效
+      if (
+        autoSaveEnabledRef.current &&
+        cur.path &&
+        !blockedAutoSaveRef.current.has(tabId) &&
+        schedulerRef.current
+      ) {
         schedulerRef.current.schedule(tabId, md);
       }
     },
@@ -477,6 +780,10 @@ export default function App() {
     async (tabId: number, content: string): Promise<SaveResult> => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
       if (!tab || !tab.path) return 'error';
+      // 有未决外部冲突时暂停自动保存：不能静默覆盖磁盘上的新版本
+      if (blockedAutoSaveRef.current.has(tabId)) return 'canceled';
+      // 落盘前再查一次磁盘：外部改动可能发生在 2s 轮询间隔内
+      if (await checkDiskConflict(tab)) return 'canceled';
       try {
         const r = await window.elitor.saveFile(tab.path, content);
         if (!r) return 'error';
@@ -492,6 +799,7 @@ export default function App() {
           }),
         );
         setLastAutoSaveAt(Date.now());
+        rememberStamp(tabId, await window.elitor.statFile(r.path));
         return 'saved';
       } catch (err) {
         console.error('autosave failed', err);
@@ -499,7 +807,7 @@ export default function App() {
         return 'error';
       }
     },
-    [commitTabs, showTip],
+    [checkDiskConflict, commitTabs, rememberStamp, showTip],
   );
   autoSaveFnRef.current = autoSaveTab;
 
@@ -697,12 +1005,7 @@ export default function App() {
     })();
   }, [activeTab, showTip]);
 
-  const toggleAutoSave = useCallback(() => {
-    const next = !autoSaveEnabledRef.current;
-    autoSaveEnabledRef.current = next;
-    setAutoSaveEnabled(next);
-    showTip(next ? '已开启自动保存' : '已关闭自动保存');
-  }, [showTip]);
+  const openSettings = useCallback(() => setSettingsOpen(true), []);
 
   /* ---------------- 全局事件订阅 ---------------- */
   const commandsRef = useRef({
@@ -717,7 +1020,7 @@ export default function App() {
     setActiveView,
     openSearch,
     closeSearch,
-    toggleAutoSave,
+    openSettings,
     importWord,
     exportPdf,
     exportWord,
@@ -735,7 +1038,7 @@ export default function App() {
     setActiveView,
     openSearch,
     closeSearch,
-    toggleAutoSave,
+    openSettings,
     importWord,
     exportPdf,
     exportWord,
@@ -791,8 +1094,8 @@ export default function App() {
         case 'edit:replace':
           c.openSearch(true);
           break;
-        case 'autosave:toggle':
-          c.toggleAutoSave();
+        case 'settings:open':
+          c.openSettings();
           break;
         case 'view:toggle-outline': {
           // 目录只覆盖所见即所得，其余视图下明确提示而不是静默无响应
@@ -886,6 +1189,57 @@ export default function App() {
     };
   }, []);
 
+  // 外部修改轮询：每 2s 检查一次，窗口重新获得焦点时立即检查。
+  // 干净标签直接重载；脏标签弹冲突对话框，由用户决定保留还是放弃。
+  useEffect(() => {
+    const check = async () => {
+      if (pollingRef.current || document.visibilityState === 'hidden') return;
+      pollingRef.current = true;
+      try {
+        for (const tab of [...tabsRef.current]) {
+          if (!tab.path) continue;
+          if (externalConflictRef.current?.tabId === tab.id) continue;
+          if (conflictQueueRef.current.some((c) => c.tabId === tab.id)) continue;
+          const stat = await window.elitor.statFile(tab.path);
+          // 轮询期间标签可能已关闭/另存为到别的路径
+          const cur = tabsRef.current.find((t) => t.id === tab.id);
+          if (!cur || cur.path !== tab.path) continue;
+          const known = diskStampsRef.current.get(tab.id);
+          if (!known) {
+            rememberStamp(tab.id, stat);
+            continue;
+          }
+          if (!isDiskChanged(known, stat)) continue;
+          const stamp = statStamp(stat);
+          if (!stamp) continue;
+          let disk: string;
+          try {
+            disk = await window.elitor.readTextFile(tab.path);
+          } catch {
+            // 文件被删/被占用：留到下次轮询，不误判成修改
+            continue;
+          }
+          if (disk === cur.content) {
+            diskStampsRef.current.set(tab.id, stamp);
+            continue;
+          }
+          if (cur.modified) enqueueConflict(tab.id, disk, stamp);
+          else reloadTabFromDisk(tab.id, disk, stamp, true);
+        }
+      } finally {
+        pollingRef.current = false;
+      }
+    };
+    const timer = window.setInterval(() => {
+      void check();
+    }, 2000);
+    window.addEventListener('focus', check);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', check);
+    };
+  }, [enqueueConflict, reloadTabFromDisk, rememberStamp]);
+
   // 未保存状态上报主进程（用于关闭拦截）：任意标签脏即视为脏
   const anyDirty = anyModified(tabs);
   useEffect(() => {
@@ -936,7 +1290,7 @@ export default function App() {
   /* ---------------- 渲染 ---------------- */
   const scrollKeyFor = (tabId: number, view: ViewMode) => `${tabId}:${view}`;
   const baseDir = active.path ? window.elitor.path.dirname(active.path) : null;
-  const editorKey = `${active.id}-${active.view}`;
+  const editorKey = `${active.id}-${active.view}-${revisions[active.id] ?? 0}`;
   const outlineAvailable = active.view === 'wysiwyg';
   const showOutline = outlineOpen && outlineAvailable;
   const guardTab = guardTabId !== null ? tabs.find((t) => t.id === guardTabId) : undefined;
@@ -958,6 +1312,7 @@ export default function App() {
           onExportHtml={exportHtml}
           recent={recent}
           onOpenRecent={(p) => void openPath(p)}
+          onOpenSettings={openSettings}
           fileName={active.name}
           modified={active.modified}
           outlineOpen={outlineOpen}
@@ -1081,6 +1436,42 @@ export default function App() {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        {/* 外部修改冲突：磁盘版本与本地未保存内容不一致 */}
+        <Dialog
+          open={!!externalConflict}
+          onOpenChange={(o) => {
+            // Esc / 点遮罩视为“暂不处理”：保留本地内容，避免反复弹窗
+            if (!o) keepLocalChanges();
+          }}
+        >
+          <DialogContent>
+            <DialogTitle>文件已在磁盘上更改</DialogTitle>
+            <DialogDescription>
+              “{externalConflict?.name ?? ''}” 已被其他程序修改。重新加载会丢弃当前未保存的更改；
+              保留则继续编辑，下次保存会覆盖磁盘上的版本。
+            </DialogDescription>
+            <DialogFooter>
+              <Button variant="secondary" onClick={keepLocalChanges}>
+                保留我的更改
+              </Button>
+              <Button variant="destructive" onClick={reloadConflictTab}>
+                重新加载
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        <SettingsDialog
+          open={settingsOpen}
+          onOpenChange={setSettingsOpen}
+          autoSaveEnabled={autoSaveEnabled}
+          autoSaveDelayMs={autoSaveDelayMs}
+          defaultView={defaultView}
+          onAutoSaveChange={setAutoSaveEnabled}
+          onAutoSaveDelayChange={setAutoSaveDelayMs}
+          onDefaultViewChange={setDefaultView}
+        />
 
         {/* 轻提示 */}
         {tip && (

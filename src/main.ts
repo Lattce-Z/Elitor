@@ -1,7 +1,7 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, screen, shell, autoUpdater } from 'electron';
 import path from 'path';
 import fs from 'fs/promises';
-import { existsSync, readFileSync, statSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs';
 import { pathToFileURL, fileURLToPath } from 'url';
 import { mdToDocxBuffer } from './word-export';
 import { buildExportHtml, katexInlineCss } from './html-export';
@@ -292,6 +292,111 @@ ipcMain.handle('file:readText', async (_e, filePath: string) => {
   return await fs.readFile(filePath, 'utf-8');
 });
 
+// 外部修改检测：渲染进程轮询 mtime/size，判断磁盘文件是否被其他程序改过。
+// 读失败返回 null（文件被删/无权限），由渲染进程忽略本次检测。
+ipcMain.handle('file:stat', async (_e, filePath: string) => {
+  try {
+    const st = await fs.stat(filePath);
+    return { mtimeMs: st.mtimeMs, size: st.size };
+  } catch {
+    return null;
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* 会话恢复 / 崩溃草稿（session.json）与窗口位置（window-state.json）    */
+/* ------------------------------------------------------------------ */
+// 会话由渲染进程序列化（打开过哪些标签、视图、脏标签的内容草稿），主进程只负责
+// 原子写入 userData。窗口位置单独存放，避免渲染进程改动覆盖窗口状态。
+function sessionFilePath(): string {
+  return path.join(app.getPath('userData'), 'session.json');
+}
+
+function windowStateFilePath(): string {
+  return path.join(app.getPath('userData'), 'window-state.json');
+}
+
+async function readJsonFile(filePath: string): Promise<unknown> {
+  try {
+    return JSON.parse(await fs.readFile(filePath, 'utf-8')) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+// 先写 .tmp 再 rename：进程在写一半时被杀也不会留下损坏的 JSON
+async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(data), 'utf-8');
+  await fs.rename(tmp, filePath);
+}
+
+ipcMain.handle('session:read', async () => await readJsonFile(sessionFilePath()));
+
+ipcMain.handle('session:write', async (_e, data: unknown) => {
+  try {
+    await writeJsonAtomic(sessionFilePath(), data);
+    return true;
+  } catch (err) {
+    console.error('写入会话失败:', err);
+    return false;
+  }
+});
+
+interface WindowState {
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+  maximized: boolean;
+}
+
+const DEFAULT_WINDOW = { width: 1280, height: 840 };
+
+// 只恢复「还落在某个显示器工作区内」的位置：拔掉外接屏/分辨率变化后不能把窗口放到屏幕外
+function loadWindowState(): WindowState | null {
+  try {
+    const st = JSON.parse(
+      readFileSync(windowStateFilePath(), 'utf-8'),
+    ) as Partial<WindowState> | null;
+    if (!st || typeof st.width !== 'number' || typeof st.height !== 'number') return null;
+    const width = Math.max(900, Math.round(st.width));
+    const height = Math.max(600, Math.round(st.height));
+    const maximized = !!st.maximized;
+    if (typeof st.x !== 'number' || typeof st.y !== 'number') {
+      return { width, height, maximized };
+    }
+    const { screen } = require('electron') as typeof import('electron');
+    const rect = { x: st.x, y: st.y, width, height };
+    const visible = screen.getAllDisplays().some((d) => {
+      const a = d.workArea;
+      const overlapX = Math.min(rect.x + rect.width, a.x + a.width) - Math.max(rect.x, a.x);
+      const overlapY = Math.min(rect.y + rect.height, a.y + a.height) - Math.max(rect.y, a.y);
+      return overlapX >= 120 && overlapY >= 60;
+    });
+    if (!visible) return { width, height, maximized };
+    return { x: Math.round(st.x), y: Math.round(st.y), width, height, maximized };
+  } catch {
+    return null;
+  }
+}
+
+function saveWindowState(win: BrowserWindow) {
+  if (win.isDestroyed()) return;
+  try {
+    const maximized = win.isMaximized();
+    // 最大化时 getBounds 是整个屏幕，用户想要的「还原尺寸」要看 normalBounds
+    const b = maximized ? win.getNormalBounds() : win.getBounds();
+    const state: WindowState = { x: b.x, y: b.y, width: b.width, height: b.height, maximized };
+    // 这里用同步写：close 事件里异步写可能来不及（进程即将退出）
+    mkdirSync(path.dirname(windowStateFilePath()), { recursive: true });
+    writeFileSync(windowStateFilePath(), JSON.stringify(state), 'utf-8');
+  } catch (err) {
+    console.error('保存窗口位置失败:', err);
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* 导出 PDF：把渲染好的 HTML 交给主进程，用 Chromium 打印引擎出 PDF      */
 /* ------------------------------------------------------------------ */
@@ -454,11 +559,130 @@ ipcMain.on('doc:modified', (_e, dirty: boolean) => {
   isDirty = !!dirty;
 });
 
-// 渲染进程把 localStorage 里的自动保存开关同步到原生菜单勾选状态
-ipcMain.on('menu:autosaveChecked', (_e, enabled: boolean) => {
-  const item = Menu.getApplicationMenu()?.getMenuItemById('autosave');
-  if (item) item.checked = !!enabled;
+// 设置页「关于」：版本 / 平台 / 数据目录（绿色版已重定向到 exe 旁的 userData）
+ipcMain.handle('app:info', () => ({
+  version: app.getVersion(),
+  platform: process.platform,
+  userDataPath: app.getPath('userData'),
+  packaged: app.isPackaged,
+}));
+
+// 设置页「文件关联」：Windows 真正写 HKCU；其他平台由 dmg/deb 安装包注册
+ipcMain.handle('app:associateFiles', () => {
+  if (!isWin) {
+    return { ok: false, unsupported: true, exePath: '', extensions: [], becameDefault: [] };
+  }
+  const r = registerWindowsFileAssociations();
+  return { ...r, unsupported: false };
 });
+
+ipcMain.handle('app:openDefaultApps', () => {
+  if (isWin) void shell.openExternal('ms-settings:defaultapps');
+});
+
+// 只允许打开 GitHub 的 http(s) 链接：更新页/说明都来自 release 数据，不能当成任意 URL 打开器
+ipcMain.handle('app:openExternal', async (_e, url: string) => {
+  try {
+    const u = new URL(String(url));
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    if (u.hostname !== 'github.com' && u.hostname !== 'www.github.com') return false;
+    await shell.openExternal(u.href);
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* 检查更新 / 自动更新                                                  */
+/* ------------------------------------------------------------------ */
+// 更新源 = 本仓库的 GitHub Releases（公开仓库，不需要自建服务器）。
+// 检查走 GitHub API；自动更新走 Electron 官方托管的 update.electronjs.org，
+// 它把 GitHub Release 里的 Squirrel 产物（RELEASES + *.nupkg）当更新源。
+const UPDATE_REPO = 'Lattce-Z/Elitor';
+
+function sendUpdateStatus(payload: { state: string; message?: string; version?: string }) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('update:status', payload);
+  }
+}
+
+ipcMain.handle('update:check', async () => {
+  try {
+    const res = await net.fetch(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, {
+      headers: {
+        accept: 'application/vnd.github+json',
+        'user-agent': `Elitor/${app.getVersion()}`,
+      },
+    });
+    if (!res.ok) return { ok: false, error: `GitHub 返回 HTTP ${res.status}` };
+    const data = (await res.json()) as {
+      tag_name?: string;
+      name?: string;
+      html_url?: string;
+      body?: string;
+      published_at?: string;
+      draft?: boolean;
+      prerelease?: boolean;
+    };
+    if (data.draft || data.prerelease) return { ok: false, error: '最新发布不是正式版本' };
+    const latest = String(data.tag_name ?? '').replace(/^v/i, '').trim();
+    if (!latest) return { ok: false, error: 'release 缺少版本号' };
+    return {
+      ok: true,
+      info: {
+        current: app.getVersion(),
+        latest,
+        url: data.html_url ?? `https://github.com/${UPDATE_REPO}/releases`,
+        notes: (data.body ?? '').slice(0, 2000),
+        publishedAt: data.published_at ?? '',
+      },
+    };
+  } catch (err) {
+    console.error('检查更新失败:', err);
+    return { ok: false, error: '无法连接 GitHub，请检查网络或代理' };
+  }
+});
+
+// 自动更新只对「Squirrel 安装版 + 已打包」可用：绿色版会覆盖用户目录里的数据，
+// 开发模式没有安装目录，两者都只能走「打开下载页」。
+function autoUpdateSupport(): { supported: boolean; reason?: string } {
+  if (!isWin) return { supported: false, reason: '自动安装更新目前只支持 Windows 安装版' };
+  if (!app.isPackaged) return { supported: false, reason: '开发模式下不执行自动更新' };
+  if (!isSquirrelInstalled()) {
+    return { supported: false, reason: '绿色版请下载新版本后手动替换，避免覆盖程序目录里的数据' };
+  }
+  return { supported: true };
+}
+
+ipcMain.handle('update:auto', async () => {
+  const support = autoUpdateSupport();
+  if (!support.supported) return support;
+  try {
+    autoUpdater.setFeedURL({
+      url: `https://update.electronjs.org/${UPDATE_REPO}/win32-x64/${app.getVersion()}`,
+    });
+    autoUpdater.checkForUpdates();
+    return { supported: true };
+  } catch (err) {
+    return { supported: false, reason: '初始化自动更新失败：' + (err as Error).message };
+  }
+});
+
+ipcMain.handle('update:install', () => {
+  autoUpdater.quitAndInstall();
+  return true;
+});
+
+if (isWin) {
+  autoUpdater.on('checking-for-update', () => sendUpdateStatus({ state: 'checking' }));
+  autoUpdater.on('update-available', () => sendUpdateStatus({ state: 'downloading' }));
+  autoUpdater.on('update-not-available', () => sendUpdateStatus({ state: 'none' }));
+  autoUpdater.on('update-downloaded', (_e, _notes, releaseName) =>
+    sendUpdateStatus({ state: 'ready', version: releaseName }),
+  );
+  autoUpdater.on('error', (err) => sendUpdateStatus({ state: 'error', message: err.message }));
+}
 
 ipcMain.handle('app:quit', () => {
   allowClose = true;
@@ -495,9 +719,15 @@ function createWindow() {
     ? path.join(process.resourcesPath, 'assets', 'icon.png')
     : path.join(app.getAppPath(), 'assets', 'icon.png');
 
+  // 恢复上次窗口位置/大小（超出显示器范围时只保留尺寸，居中显示）
+  const savedWindow = loadWindowState();
+
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 840,
+    width: savedWindow?.width ?? DEFAULT_WINDOW.width,
+    height: savedWindow?.height ?? DEFAULT_WINDOW.height,
+    ...(savedWindow?.x !== undefined && savedWindow?.y !== undefined
+      ? { x: savedWindow.x, y: savedWindow.y }
+      : {}),
     minWidth: 900,
     minHeight: 600,
     title: 'Elitor — Markdown 编辑器',
@@ -516,12 +746,17 @@ function createWindow() {
     },
   });
 
-  mainWindow.once('ready-to-show', () => mainWindow?.show());
+  mainWindow.once('ready-to-show', () => {
+    if (savedWindow?.maximized) mainWindow?.maximize();
+    mainWindow?.show();
+  });
 
   // 关闭统一交给渲染进程确认：渲染进程会先同步冲刷编辑器里防抖中的最新内容，
   // 再决定直接关闭（无未保存更改）还是弹确认框，避免「刚输入完就关窗」漏判。
   // reason 区分「关窗」与「退出」：macOS 上 Cmd+W 不能把应用一起退掉。
   mainWindow.on('close', (e) => {
+    // 无论这次 close 会不会被拦下，都记下当前窗口位置（最大化/还原尺寸分开存）
+    if (mainWindow) saveWindowState(mainWindow);
     if (allowClose) return;
     // 渲染进程尚未就绪或已崩溃时直接放行，避免窗口无法关闭
     if (!rendererReady || !mainWindow || mainWindow.isDestroyed()) return;
@@ -554,40 +789,6 @@ function createWindow() {
 }
 
 /* ------------------------------------------------------------------ */
-/* 文件关联（Windows）：安装版由安装器自动注册，这里给绿色版/被改回时手工触发 */
-/* ------------------------------------------------------------------ */
-function associateMarkdownFiles() {
-  const result = registerWindowsFileAssociations();
-  const detail = result.ok
-    ? [
-        `已注册以下扩展名的「打开方式」：${result.extensions.join('、')}`,
-        result.becameDefault.length > 0
-          ? `并已将这些原本没有默认程序的类型设为 Elitor：${result.becameDefault.join('、')}`
-          : '系统原有默认程序保持不变，可在「打开方式」中选择 Elitor。',
-        '',
-        '如果双击 Markdown 文件仍由其他程序打开，请到「设置 → 应用 → 默认应用」中把对应类型指定为 Elitor。',
-        isSquirrelInstalled() ? '' : '（绿色版移动文件夹后需要重新执行本操作。）',
-        `当前程序：${result.exePath}`,
-      ]
-        .filter(Boolean)
-        .join('\n')
-    : '写入注册表失败，请检查系统权限或安全软件拦截。';
-  void dialog
-    .showMessageBox(mainWindow!, {
-      type: result.ok ? 'info' : 'error',
-      title: '文件关联',
-      message: result.ok ? '已设置 Elitor 文件关联' : '设置文件关联失败',
-      detail,
-      buttons: ['确定', '打开默认应用设置'],
-      defaultId: 0,
-      cancelId: 0,
-    })
-    .then((r) => {
-      if (r.response === 1 && isWin) void shell.openExternal('ms-settings:defaultapps');
-    });
-}
-
-/* ------------------------------------------------------------------ */
 /* 应用菜单（中文，原生，支持快捷键）                                    */
 /* ------------------------------------------------------------------ */
 function buildMenu() {
@@ -604,13 +805,6 @@ function buildMenu() {
         { type: 'separator' },
         { label: '保存', accelerator: 'CmdOrCtrl+S', click: () => send('save') },
         { label: '另存为…', accelerator: 'CmdOrCtrl+Shift+S', click: () => send('saveAs') },
-        {
-          label: '自动保存',
-          id: 'autosave',
-          type: 'checkbox',
-          checked: true,
-          click: () => send('autosave:toggle'),
-        },
         { type: 'separator' },
         { label: '关闭标签页', accelerator: 'CmdOrCtrl+W', click: () => send('close-tab') },
         { label: '关闭窗口', accelerator: 'CmdOrCtrl+Shift+W', click: () => send('close-window') },
@@ -620,12 +814,8 @@ function buildMenu() {
         { label: '导出 PDF…', accelerator: 'CmdOrCtrl+P', click: () => send('export-pdf') },
         { label: '导出 Word…', click: () => send('export-word') },
         { label: '导出 HTML…', click: () => send('export-html') },
-        ...(isWin
-          ? [
-              { type: 'separator' as const },
-              { label: '设置文件关联…', click: () => associateMarkdownFiles() },
-            ]
-          : []),
+        { type: 'separator' },
+        { label: '设置…', accelerator: 'CmdOrCtrl+,', click: () => send('settings:open') },
         { type: 'separator' },
         ...(isMac
           ? []
