@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SESSION_VERSION, buildSession, parseSession } from '../src/renderer/src/lib/session';
+import { SESSION_VERSION, buildSession, crashDraftTabs, parseSession } from '../src/renderer/src/lib/session';
 import { createTab } from '../src/renderer/src/lib/documents';
 
 describe('会话数据', () => {
@@ -66,5 +66,19 @@ describe('会话数据', () => {
     const tabs = [createTab(1, { path: null, content: 'X', modified: true })];
     const s = buildSession(tabs, 1, false);
     expect(s.tabs[0].draft).toBeUndefined();
+  });
+
+  it('crashDraftTabs 只保留带草稿的标签（从文件启动时只恢复崩溃残留）', () => {
+    const parsed = parseSession({
+      version: SESSION_VERSION,
+      activeIndex: 0,
+      tabs: [
+        { path: 'C:\\clean.md', name: 'clean.md', view: 'wysiwyg' },
+        { path: 'C:\\dirty.md', name: 'dirty.md', view: 'source', draft: '# 改了没存' },
+        { path: null, name: '未命名.md', view: 'wysiwyg', draft: '临时记录' },
+      ],
+    })!;
+    const drafts = crashDraftTabs(parsed);
+    expect(drafts.map((t) => t.name)).toEqual(['dirty.md', '未命名.md']);
   });
 });

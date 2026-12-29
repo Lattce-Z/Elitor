@@ -208,6 +208,20 @@ body,
   max-width: 100%;
 }
 
+/* 链接：Vditor 的 reset 样式没给 a 定过颜色，正文里链接和普通文字一模一样，
+   看不出哪里可以点。这里显式区分——编辑区、分屏预览、阅读视图都走 .vditor-reset。 */
+.vditor-reset a {
+  color: var(--color-accent);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.vditor-reset a:hover {
+  color: #0369a1;
+  text-decoration-thickness: 2px;
+}
+
 /* ---------- 目录（大纲）面板 ---------- */
 .toc-panel {
   flex: 0 0 auto;

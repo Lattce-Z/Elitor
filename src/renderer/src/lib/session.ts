@@ -64,6 +64,15 @@ export function parseSession(raw: unknown): SessionData | null {
 }
 
 /**
+ * 只挑出「崩溃残留」的标签：带草稿的才算。
+ * 用于「从文件启动」时只把上次没保存的内容接回来，正常读过/正常退出留下的干净标签不恢复——
+ * 否则双击一个 .md 还要先手动关掉一堆旧标签。正常退出写会话时不带草稿，所以这里天然筛得掉。
+ */
+export function crashDraftTabs(session: SessionData): SessionTab[] {
+  return session.tabs.filter((t) => t.draft !== undefined);
+}
+
+/**
  * 从当前标签列表生成要落盘的会话：脏标签附上内容快照（崩溃草稿）。
  * includeDrafts=false 用于「正常退出」：用户已经在守卫里做过取舍，
  * 不该在下次启动时又把放弃的改动恢复回来。

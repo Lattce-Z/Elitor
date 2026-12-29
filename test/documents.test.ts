@@ -7,12 +7,26 @@ import {
   findTabByPath,
   isPristineWelcome,
   nextActiveAfterClose,
+  normalizeForCompare,
   samePath,
   updateTab,
 } from '../src/renderer/src/lib/documents';
 import { stubHost } from './helpers/host';
 
 const WELCOME = '# 欢迎使用 Elitor\n';
+
+describe('normalizeForCompare', () => {
+  it('忽略换行符差异、行尾空白和文末空行', () => {
+    expect(normalizeForCompare('# 标题\r\n正文\r\n')).toBe(normalizeForCompare('# 标题\n正文'));
+    expect(normalizeForCompare('a   \nb\t')).toBe(normalizeForCompare('a\nb'));
+    expect(normalizeForCompare('# 草稿')).toBe(normalizeForCompare('# 草稿\n\n'));
+  });
+
+  it('真实内容差异必须保留', () => {
+    expect(normalizeForCompare('# 草稿改了没存')).not.toBe('# 磁盘版本');
+    expect(normalizeForCompare('a\nb')).not.toBe(normalizeForCompare('a\n\nb'));
+  });
+});
 
 describe('createTab / updateTab', () => {
   it('默认值正确，id 与 path 相互独立', () => {

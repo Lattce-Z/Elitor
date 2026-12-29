@@ -71,6 +71,7 @@ const api = {
   setDocModified: (dirty: boolean) => ipcRenderer.send('doc:modified', dirty),
   // 设置页「关于」与「文件关联」
   getAppInfo: () => ipcRenderer.invoke('app:info'),
+  getLaunchMode: () => ipcRenderer.invoke('app:launchInfo'),
   associateFiles: () => ipcRenderer.invoke('app:associateFiles'),
   openDefaultApps: () => ipcRenderer.invoke('app:openDefaultApps'),
   quit: () => ipcRenderer.invoke('app:quit'),

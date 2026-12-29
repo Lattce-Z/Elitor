@@ -48,6 +48,16 @@ export function isPristineWelcome(tab: TabDoc, welcomeContent: string): boolean 
   );
 }
 
+/**
+ * 比较「编辑器回写的内容」与「存档内容」时用的规范化：
+ * 统一换行、去掉每行行尾空白和文末空行。
+ * 编辑器挂载（Vditor/CodeMirror）常把内容规范化后回写一次，这不算用户编辑，
+ * 不能因此把恢复出来的草稿排进自动保存——否则会用旧草稿覆盖磁盘上的新版本。
+ */
+export function normalizeForCompare(s: string): string {
+  return s.replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').replace(/\n+$/, '');
+}
+
 /** 路径比较键：走宿主平台 path.resolve，Windows 下忽略大小写 */
 function pathKey(p: string): string {
   const resolved = window.elitor.path.resolve(p);

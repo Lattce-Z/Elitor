@@ -242,4 +242,11 @@ describe('EXPORT_CSS', () => {
     expect(EXPORT_CSS).toContain('@media (max-width: 680px)');
     expect(EXPORT_CSS).toContain('@media print');
   });
+
+  // 回归：Vditor 的 reset 不给 a 上色，导出的 HTML/PDF 里链接曾和正文同色
+  it('链接有独立颜色和下划线', () => {
+    expect(EXPORT_CSS).toContain('.export-content a');
+    expect(EXPORT_CSS).toMatch(/\.export-content a \{[^}]*color: #0284c7/);
+    expect(EXPORT_CSS).toMatch(/\.export-content a \{[^}]*text-decoration: underline/);
+  });
 });

@@ -89,6 +89,12 @@ export interface ElitorBridge {
   setDocModified(dirty: boolean): void;
   /** 版本号、平台与数据目录（设置页「关于」） */
   getAppInfo(): Promise<AppInfo>;
+  /**
+   * 本次冷启动的启动方式：'file' = 双击文件/拖到图标打开，
+   * 只恢复崩溃草稿；'restore' = 从快捷方式打开，恢复整个上次会话。
+   * startupFile 只在 mode='file' 时非空，并且只会给一次——渲染进程负责在恢复流程结束后打开它。
+   */
+  getLaunchMode(): Promise<{ mode: 'file' | 'restore'; startupFile: string | null }>;
   /** 注册 Markdown 文件关联（仅 Windows 真正执行，其他平台 unsupported=true） */
   associateFiles(): Promise<FileAssociationReport>;
   /** 打开系统「默认应用」设置页（仅 Windows） */

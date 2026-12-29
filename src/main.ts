@@ -29,6 +29,14 @@ let rendererReady = false;
 let quitRequested = false;
 // macOS Finder「打开方式」/拖 Dock 可能在窗口或 ready 之前到达，先缓存
 let pendingOpenPath: string | null = null;
+
+// 本次冷启动是「双击文件/拖到图标」还是「从快捷方式直接开」。
+// 决定渲染进程要不要恢复上次会话：从文件启动只接回崩溃草稿，不恢复干净标签。
+// 第二个实例（应用已开着）与它无关，走 file:opened 追加标签。
+let launchMode: 'file' | 'restore' = 'restore';
+// 冷启动时要打开的文件：由渲染进程问 launchInfo 时主动来取，不走事件投递。
+// 事件投递会和「会话恢复」抢时序（实测会偶发丢文件），主动取是确定性的。
+let startupFilePath: string | null = null;
 // Linux 打包版沙箱不可用时，需要在 ready 后带 --no-sandbox 自我重启
 let relaunchWithNoSandbox = false;
 
@@ -567,6 +575,11 @@ ipcMain.handle('app:info', () => ({
   packaged: app.isPackaged,
 }));
 
+// 渲染进程启动时问一次：file = 本次是带着文件启动的，只恢复崩溃草稿；
+// startupFile 给渲染进程自己打开。可重复询问（开发模式页面刷新后还能拿到），
+// 由渲染进程用「只打开一次」的 ref 去重。
+ipcMain.handle('app:launchInfo', () => ({ mode: launchMode, startupFile: startupFilePath }));
+
 // 设置页「文件关联」：Windows 真正写 HKCU；其他平台由 dmg/deb 安装包注册
 ipcMain.handle('app:associateFiles', () => {
   if (!isWin) {
@@ -902,7 +915,9 @@ if (handledSquirrelEvent) {
   app.on('open-file', (event, filePath) => {
     event.preventDefault();
     if (!app.isReady()) {
-      pendingOpenPath = filePath;
+      // ready 之前来的是「用本程序打开文件」：同样算文件启动，由渲染进程来取
+      launchMode = 'file';
+      startupFilePath = filePath;
       return;
     }
     openPathInWindow(filePath);
@@ -947,7 +962,10 @@ if (handledSquirrelEvent) {
 
     // 启动时拖到程序图标上的文件（argv 传参）
     const startFilePath = extractFilePathFromArgv(process.argv);
-    if (startFilePath) pendingOpenPath = startFilePath;
+    if (startFilePath) {
+      startupFilePath = startFilePath;
+      launchMode = 'file';
+    }
 
     createWindow();
   });

@@ -19,6 +19,11 @@ export const EXPORT_CSS = `
     font-size: 15px; line-height: 1.75; color: #1f2937;
   }
   .export-content img { max-width: 100%; }
+  /* 链接要和正文区分开：导出/打印时没有编辑器主题变量，直接写死强调色 */
+  .export-content a {
+    color: #0284c7; text-decoration: underline;
+    text-decoration-thickness: 1px; text-underline-offset: 2px;
+  }
   /* mermaid 等图表输出的 SVG 宽度是 100%，不约束会顶出正文宽度 */
   .export-content svg { max-width: 100%; height: auto; }
   .export-content pre { background: #f6f8fa; padding: 12px 14px; border-radius: 6px; overflow-x: auto; }

@@ -12,7 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } f
 import { TooltipProvider } from './components/ui/tooltip';
 import { renderMarkdownToHtml, wordBufferToMarkdown } from './lib/markdown';
 import { isDiskChanged, statStamp } from './lib/external';
-import { buildSession, parseSession } from './lib/session';
+import { buildSession, crashDraftTabs, parseSession } from './lib/session';
 import { isNewer, markChecked, shouldAutoCheck } from './lib/update';
 import type { FileStat } from './lib/elitor';
 import { MOD } from './lib/platform';
@@ -37,6 +37,7 @@ import {
   findTabByPath,
   isPristineWelcome,
   nextActiveAfterClose,
+  normalizeForCompare,
   updateTab,
   type TabDoc,
   type ViewMode,
@@ -147,6 +148,14 @@ export default function App() {
   externalConflictRef.current = externalConflict;
   const conflictQueueRef = useRef<Array<NonNullable<typeof externalConflict>>>([]);
   const sessionReadyRef = useRef(false);
+  // 恢复出来的草稿标签：编辑器挂载时会把内容规范化后回写一次，不能当成用户编辑去自动保存
+  // （否则会用旧草稿把磁盘上的新版本盖掉）。第一次回写只同步内容，不动脏标记、不排保存。
+  const restoredGuardRef = useRef<Map<number, string>>(new Map());
+  // 启动文件与「恢复只跑一次」的守卫：effect 的依赖可能变化导致重跑，
+  // 重跑时 launchInfo 已经交过文件了，只能靠 ref 记住
+  const startupFileRef = useRef<string | null>(null);
+  const startupOpenedRef = useRef(false);
+  const restoreStartedRef = useRef(false);
 
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0];
 
@@ -294,19 +303,28 @@ export default function App() {
   }, [settleConflict]);
 
   /* ---------------- 会话恢复 / 崩溃草稿 ---------------- */
-  // 启动时读上次会话：有路径的标签从磁盘重新读，脏标签用草稿内容覆盖并标脏（崩溃恢复）。
-  // 磁盘上已不存在的文件直接跳过；一个都恢复不了就保留欢迎页。
+  // 按启动方式分两种：
+  // - 从快捷方式（restore）：恢复上次整份会话，脏标签用草稿覆盖并标脏（崩溃恢复）。
+  // - 带着文件启动（file）：只接回崩溃草稿，上次正常打开/正常退出留下的干净标签不恢复，
+  //   否则双击一个 .md 还得先手动关掉一堆旧标签。磁盘上已不存在的文件直接跳过。
   useEffect(() => {
+    if (restoreStartedRef.current) return;
+    restoreStartedRef.current = true;
     let cancelled = false;
     void (async () => {
       let restored = false;
       let restoredDrafts = 0;
+      let fileMode = false;
       try {
+        const launch = await window.elitor.getLaunchMode();
+        fileMode = launch.mode === 'file';
+        if (launch.startupFile) startupFileRef.current = launch.startupFile;
         const parsed = parseSession(await window.elitor.readSession());
         if (parsed) {
+          const source = fileMode ? crashDraftTabs(parsed) : parsed.tabs;
           const loaded: TabDoc[] = [];
           const stamps: Array<[number, FileStat | null]> = [];
-          for (const s of parsed.tabs) {
+          for (const s of source) {
             let content: string;
             let modified = false;
             if (s.path) {
@@ -340,18 +358,41 @@ export default function App() {
             loaded.push(tab);
             if (s.path) stamps.push([tab.id, await window.elitor.statFile(s.path)]);
           }
-          if (!cancelled && loaded.length > 0) {
+          if (loaded.length > 0) {
+            let existing = tabsRef.current;
+            // 带着文件启动时，那个文件本身可能就有崩溃草稿：把草稿盖回已打开的标签，不能丢
+            for (const t of loaded) {
+              const same = t.path ? findTabByPath(existing, t.path) : undefined;
+              if (same && t.modified && same.content !== t.content) {
+                existing = updateTab(existing, same.id, { content: t.content, modified: true });
+              }
+            }
             // 启动参数可能已经先打开了文件：不重复加同路径标签，也不覆盖已有内容
-            const existing = tabsRef.current;
             const pristine =
               existing.length === 1 && isPristineWelcome(existing[0], WELCOME_MD);
             const deduped = loaded.filter(
               (t) => t.path === null || !findTabByPath(existing, t.path),
             );
-            if (deduped.length > 0) {
-              for (const [id, st] of stamps) rememberStamp(id, st);
-              commitTabs(pristine ? deduped : [...existing, ...deduped]);
-              setActiveBoth(deduped[Math.min(parsed.activeIndex, deduped.length - 1)].id);
+            const next = pristine ? deduped : [...existing, ...deduped];
+            // 恢复过程是异步的（读会话 + 逐个读磁盘），这期间启动参数可能刚把文件打开并提交了标签。
+            // 这里以提交时刻的标签为准把「新出现的标签」接回去，否则会把刚打开的文件覆盖掉。
+            const cur = tabsRef.current;
+            const appeared = cur.filter(
+              (t) => !next.some((n) => n.id === t.id) && !isPristineWelcome(t, WELCOME_MD),
+            );
+            const finalTabs = [...appeared, ...next];
+            if (finalTabs.length > 0) {
+              const ids = new Set(finalTabs.map((t) => t.id));
+              for (const [id, st] of stamps) if (ids.has(id)) rememberStamp(id, st);
+              commitTabs(finalTabs);
+              // 带草稿的标签先进入「挂载保护」：编辑器初始化时的规范化回写不许触发自动保存
+              for (const t of finalTabs) {
+                if (t.modified) restoredGuardRef.current.set(t.id, t.content);
+              }
+              // 恢复模式沿用上次的活动标签；从文件启动时活动标签留在刚打开的那个文件上
+              if (!fileMode && deduped.length > 0) {
+                setActiveBoth(deduped[Math.min(parsed.activeIndex, deduped.length - 1)].id);
+              }
               restored = true;
             }
           }
@@ -359,15 +400,25 @@ export default function App() {
       } catch (err) {
         console.error('恢复会话失败', err);
       }
-      if (cancelled) return;
       sessionReadyRef.current = true;
       setSessionReady(true);
+      // 启动文件由这里打开（不走主进程事件，避免和会话恢复抢时序）
+      if (startupFileRef.current && !startupOpenedRef.current) {
+        startupOpenedRef.current = true;
+        await commandsRef.current.openPath(startupFileRef.current);
+      }
+      if (cancelled) return;
       if (restored) {
-        showTip(
-          restoredDrafts > 0
-            ? `已恢复上次会话，其中 ${restoredDrafts} 个标签有未保存内容`
-            : '已恢复上次打开的标签',
-        );
+        if (fileMode) {
+          // 从文件启动只接回崩溃草稿，干净标签按设计不回来，所以只在有草稿时提示
+          if (restoredDrafts > 0) showTip(`已恢复 ${restoredDrafts} 个未保存的草稿`);
+        } else {
+          showTip(
+            restoredDrafts > 0
+              ? `已恢复上次会话，其中 ${restoredDrafts} 个标签有未保存内容`
+              : '已恢复上次打开的标签',
+          );
+        }
       }
     })();
     return () => {
@@ -486,7 +537,8 @@ export default function App() {
         rememberStamp(tab.id, stat);
         pushRecent(p, name);
         showTip('已打开 ' + name);
-      } catch {
+      } catch (err) {
+        console.error('打开文件失败', p, err);
         removeRecent(p);
         showTip('无法打开该文件');
       }
@@ -760,6 +812,15 @@ export default function App() {
       if (reloadingTabsRef.current.has(tabId)) return;
       const cur = tabsRef.current.find((t) => t.id === tabId);
       if (!cur || cur.content === md) return;
+      // 恢复出来的草稿：编辑器挂载时的规范化回写（只差行尾空白）不算用户编辑
+      const restored = restoredGuardRef.current.get(tabId);
+      if (restored !== undefined) {
+        if (normalizeForCompare(restored) === normalizeForCompare(md)) {
+          if (cur.content !== md) commitTabs(updateTab(tabsRef.current, tabId, { content: md }));
+          return;
+        }
+        restoredGuardRef.current.delete(tabId); // 真的改了，之后按正常流程自动保存
+      }
       const next = updateTab(tabsRef.current, tabId, { content: md, modified: true });
       commitTabs(next);
       // 自动保存只对已有路径、且没有未决外部冲突的标签生效
